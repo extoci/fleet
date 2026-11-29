@@ -51,12 +51,14 @@ export async function exportData(home: string, name: string, output: string): Pr
 export async function restoreData(home: string, name: string, input: string): Promise<string> {
   const running = read<RunningInfo | null>(path.join(home, "running.json"), null);
   if (running) {
+    let daemonAlive = false;
     try {
       process.kill(running.pid, 0);
+      daemonAlive = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     }
-    if (fs.existsSync(path.join(home, "daemon.lock"))) {
+    if (daemonAlive || fs.existsSync(path.join(home, "daemon.lock"))) {
       throw new Error("Stop Fleet before restoring data. This prevents overwriting live writes.");
     }
   }
