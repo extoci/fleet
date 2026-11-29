@@ -480,18 +480,18 @@ export class Runtime {
       return Boolean(app.revision);
     }
     app.auditStamp = audit;
+    app.dirty = false;
+    const current = manifest(app.directory);
+    if (current.id !== app.id || current.name !== app.name) {
+      throw new Error(
+        "App identity changed. Restore fleet.json or explicitly unregister and register the new app.",
+      );
+    }
+    const { stamp, publicRoot, publicFiles, publicInputs } = signature(app.directory);
+    if (stamp === app.checked) return Boolean(app.revision);
+    app.checked = stamp;
+    const dir = path.join(this.home, "builds", app.id, stamp);
     app.building = (async () => {
-      app.dirty = false;
-      const current = manifest(app.directory);
-      if (current.id !== app.id || current.name !== app.name) {
-        throw new Error(
-          "App identity changed. Restore fleet.json or explicitly unregister and register the new app.",
-        );
-      }
-      const { stamp, publicRoot, publicFiles, publicInputs } = signature(app.directory);
-      if (stamp === app.checked) return Boolean(app.revision);
-      app.checked = stamp;
-      const dir = path.join(this.home, "builds", app.id, stamp);
       try {
         const clientEntry = path.join(app.directory, "client", "index.tsx");
         const hasClient = fs.existsSync(clientEntry);
