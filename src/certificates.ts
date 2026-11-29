@@ -85,15 +85,23 @@ export function leaf(home: string, name: string): { cert: string; key: string } 
   const certFile = path.join(dir, "cert.pem");
   const keyFile = path.join(dir, "key.pem");
   if (fs.existsSync(certFile) && fs.existsSync(keyFile)) {
-    const certPem = fs.readFileSync(certFile, "utf8");
-    const cert = new X509Certificate(certPem);
-    const root = new X509Certificate(ca.pem);
-    if (
-      cert.issuer === root.subject &&
-      Date.parse(cert.validTo) > Date.now() + 86400_000 &&
-      cert.verify(root.publicKey)
-    ) {
-      return { cert: certPem, key: fs.readFileSync(keyFile, "utf8") };
+    try {
+      const certPem = fs.readFileSync(certFile, "utf8");
+      const keyPem = fs.readFileSync(keyFile, "utf8");
+      const cert = new X509Certificate(certPem);
+      const key = createPrivateKey(keyPem);
+      const root = new X509Certificate(ca.pem);
+      if (
+        cert.issuer === root.subject &&
+        cert.subjectAltName?.split(/,\s*/).includes(`DNS:${name}`) &&
+        Date.parse(cert.validTo) > Date.now() + 86400_000 &&
+        modulus(cert.publicKey) === modulus(key) &&
+        cert.verify(root.publicKey)
+      ) {
+        return { cert: certPem, key: keyPem };
+      }
+    } catch {
+      // Leaf certificates are disposable. A partial or corrupt write is replaced below.
     }
   }
   const keys = forgeModule().pki.rsa.generateKeyPair(2048);
