@@ -209,6 +209,9 @@ export interface LocalAppState extends RegisteredApp {
   auditFiles?: string[];
   auditStamp?: string;
   checked?: string;
+  buildFailureStamp?: string;
+  buildFailures?: number;
+  buildRetryAt?: number;
   peer?: undefined;
   online?: undefined;
 }
@@ -240,9 +243,16 @@ interface JobRecord {
 
 const jobRetryBaseMs = 30_000;
 const jobRetryCapMs = 15 * 60_000;
+const buildRetryBaseMs = 2_000;
+const buildRetryCapMs = 60_000;
+const maxBuildRetries = 5;
 
 function jobRetryDelay(failures: number): number {
   return Math.min(jobRetryBaseMs * 2 ** Math.max(0, failures - 1), jobRetryCapMs);
+}
+
+function buildRetryDelay(failures: number): number {
+  return Math.min(buildRetryBaseMs * 2 ** Math.max(0, failures - 1), buildRetryCapMs);
 }
 
 export interface PublishedEvent {
@@ -476,7 +486,11 @@ export class Runtime {
         (file) => path.join(app.directory, file),
       );
     const audit = inputStamp(auditFiles);
-    if (app.watcher && !app.dirty && audit === app.auditStamp) {
+    const retryDue =
+      Boolean(app.buildError) &&
+      (app.buildFailures || 0) < maxBuildRetries &&
+      Date.now() >= (app.buildRetryAt || 0);
+    if (app.watcher && !app.dirty && audit === app.auditStamp && !retryDue) {
       return Boolean(app.revision);
     }
     app.auditStamp = audit;
@@ -488,7 +502,13 @@ export class Runtime {
       );
     }
     const { stamp, publicRoot, publicFiles, publicInputs } = signature(app.directory);
-    if (stamp === app.checked) return Boolean(app.revision);
+    if (stamp === app.checked) {
+      const failed =
+        Boolean(app.buildError) &&
+        app.buildFailureStamp === stamp &&
+        (app.buildFailures || 0) < maxBuildRetries;
+      if (!failed || Date.now() < (app.buildRetryAt || 0)) return Boolean(app.revision);
+    }
     app.checked = stamp;
     const dir = path.join(this.home, "builds", app.id, stamp);
     app.building = (async () => {
@@ -594,7 +614,13 @@ export class Runtime {
         };
         write(path.join(this.home, "builds", app.id, "current.json"), next);
         this.unload(app);
-        Object.assign(app, next, { buildDir: dir, buildError: null });
+        Object.assign(app, next, {
+          buildDir: dir,
+          buildError: null,
+          buildFailureStamp: undefined,
+          buildFailures: 0,
+          buildRetryAt: 0,
+        });
         const parent = path.dirname(dir);
         const older = fs
           .readdirSync(parent, { withFileTypes: true })
@@ -618,6 +644,9 @@ export class Runtime {
           fs.rmSync(dir, { recursive: true, force: true });
         }
         app.buildError = formatBuildError(error);
+        app.buildFailures = app.buildFailureStamp === stamp ? (app.buildFailures || 0) + 1 : 1;
+        app.buildFailureStamp = stamp;
+        app.buildRetryAt = Date.now() + buildRetryDelay(app.buildFailures);
         this.log(app.id, `Build failed: ${app.buildError}`);
         if (!app.revision) {
           const last = readShared<BuildMeta | null>(

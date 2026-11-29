@@ -6,6 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, jest, test } from "bun:test";
+import type { OperationMap } from "../src/app-definition.ts";
 import { Runtime } from "../src/runtime.ts";
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -84,4 +85,42 @@ test("nearby edits to different files rebuild once even when ticks run between t
   assert.equal(await app.building, true);
   assert.notEqual(app.revision, first);
   assert.deepEqual(revisions, [app.revision]);
+});
+
+test("a transient validation failure retries unchanged input with backoff", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-retry-"));
+  const project = path.join(home, "notes");
+  execFileSync(process.execPath, [cli, "init", project, "--json"], {
+    env: { ...process.env, FLEET_V2_HOME: home },
+    stdio: "pipe",
+  });
+  let validationAttempts = 0;
+  class FlakyRuntime extends Runtime {
+    validate(modulePath: string): Promise<OperationMap> {
+      validationAttempts++;
+      if (validationAttempts === 1) {
+        return Promise.reject(new Error("Transient validation failure."));
+      }
+      return super.validate(modulePath);
+    }
+  }
+  const runtime = new FlakyRuntime(home, { pollMs: 3_600_000 });
+  cleanups.push(async () => {
+    await runtime.close();
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10 });
+  });
+  const app = runtime.find("notes");
+  assert.ok(app);
+
+  assert.equal(await runtime.build(app), false);
+  assert.equal(validationAttempts, 1);
+  assert.equal(await runtime.build(app), false);
+  assert.equal(validationAttempts, 1);
+
+  await delay(2_100);
+  assert.equal(await runtime.build(app), true);
+  assert.equal(validationAttempts, 2);
+  assert.ok(app.revision);
+  assert.equal(await runtime.build(app), true);
+  assert.equal(validationAttempts, 2);
 });
