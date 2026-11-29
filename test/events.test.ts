@@ -586,6 +586,9 @@ test("bursts throttle cleanly without burning retries, capacity refuses without 
   await daemon.runtime.settleEvents();
   assert.equal(daemon.runtime.readEventStore().pending.length, 1);
 
+  // Exercise the fallback for platforms without a recursive file watcher.
+  app.watcher?.close();
+  app.watcher = null;
   write(
     path.join(project, "server", "index.ts"),
     `
@@ -599,6 +602,7 @@ test("bursts throttle cleanly without burning retries, capacity refuses without 
     `,
   );
   await daemon.runtime.settleBuild(app);
+  assert.deepEqual(app.operations?.events, ["burst.item"]);
   await daemon.runtime.tick();
   const afterRemove = daemon.runtime.readEventStore();
   assert.equal(afterRemove.pending.length, 0);
