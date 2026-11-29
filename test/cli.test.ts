@@ -221,10 +221,17 @@ test("fleet logs supports line counts, daemon logs, and following appended lines
   while (!followed.includes("line151") && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+  fs.renameSync(log, `${log}.1`);
+  fs.writeFileSync(log, `rotation-start\n${"filler\n".repeat(200)}rotation-end\n`);
+  while (!followed.includes("rotation-end") && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   child.kill();
   await new Promise((resolve) => child.once("exit", resolve));
   assert.match(followed, /line150/);
   assert.match(followed, /line151/);
+  assert.match(followed, /rotation-start/);
+  assert.match(followed, /rotation-end/);
 });
 
 test("fleet check passes the starter app and reports type errors as JSON", async () => {

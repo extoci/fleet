@@ -664,6 +664,13 @@ async function main(): Promise<void> {
     process.stdout.write(lines.join("\n"));
     if (lines.length && !lines[lines.length - 1].endsWith("\n")) process.stdout.write("\n");
     let size = Buffer.byteLength(text);
+    let identity = "";
+    try {
+      const initial = fs.statSync(file);
+      identity = `${initial.dev}:${initial.ino}`;
+    } catch {
+      size = 0;
+    }
     let writing = false;
     const timer = setInterval(() => {
       if (writing) return;
@@ -671,9 +678,13 @@ async function main(): Promise<void> {
       try {
         stat = fs.statSync(file);
       } catch {
+        identity = "";
+        size = 0;
         return;
       }
-      if (stat.size < size) size = 0;
+      const current = `${stat.dev}:${stat.ino}`;
+      if (current !== identity || stat.size < size) size = 0;
+      identity = current;
       if (stat.size === size) return;
       writing = true;
       const stream = fs.createReadStream(file, { start: size, encoding: "utf8" });
