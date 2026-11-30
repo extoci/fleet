@@ -249,6 +249,8 @@ if (useState !== preactUseState || reactRender !== compatRender)
       import { AppShell, Button, Field, List, MutationButton, MutationForm, Page, QueryView, Select } from "fleet/ui";
       function App() {
         const [query, setQuery] = useState("notes");
+        const [folders, setFolders] = useState([]);
+        const [differentTarget, setDifferentTarget] = useState(false);
         return (
           <AppShell title="Notes">
             <Page title="Notes with Fleet UI">
@@ -262,8 +264,13 @@ if (useState !== preactUseState || reactRender !== compatRender)
                 <Field label="Folder">
                   <Select required options={["Work", "Home"]} placeholder="Choose a folder" />
                 </Field>
+                <Field label="Default folder">
+                  <Select options={folders} defaultValue="Home" />
+                </Field>
                 <Button type="reset">Reset folder</Button>
               </form>
+              <Button onClick={() => setFolders(["Work", "Home"])}>Load folders</Button>
+              <Button onClick={() => setDifferentTarget((previous) => !previous)}>Change target</Button>
               <Button onClick={() => setQuery("unavailableNotes")}>Change query</Button>
               <QueryView query={query} empty="No notes yet.">
                 {(notes) => (
@@ -271,7 +278,11 @@ if (useState !== preactUseState || reactRender !== compatRender)
                     items={notes}
                     title={(note) => note.text}
                     actions={(note) => (
-                      <MutationButton mutation="deleteNote" input={{ id: note.id }} confirm>
+                      <MutationButton
+                        mutation="deleteNote"
+                        input={{ id: differentTarget ? "different-id" : note.id }}
+                        confirm
+                      >
                         Delete
                       </MutationButton>
                     )}
@@ -324,12 +335,17 @@ if (useState !== preactUseState || reactRender !== compatRender)
     assert.equal(saved.status(), 200);
     assert.equal((await saved.json()).value.text, "Saved with Fleet UI");
     await page.getByText("Saved with Fleet UI", { exact: true }).waitFor();
-    const folder = page.getByRole("combobox", { name: "Folder" });
+    const folder = page.getByRole("combobox", { name: "Folder", exact: true });
     assert.equal(await folder.inputValue(), "");
     await folder.selectOption("Work");
     assert.equal(await folder.inputValue(), "Work");
+    await page.getByRole("button", { name: "Load folders" }).click();
+    const defaultFolder = page.getByRole("combobox", { name: "Default folder" });
+    assert.equal(await defaultFolder.inputValue(), "Home");
+    await defaultFolder.selectOption("Work");
     await page.getByRole("button", { name: "Reset folder" }).click();
     assert.equal(await folder.inputValue(), "");
+    assert.equal(await defaultFolder.inputValue(), "Home");
 
     const originalNote = page
       .getByRole("listitem")
@@ -341,6 +357,14 @@ if (useState !== preactUseState || reactRender !== compatRender)
     await page.keyboard.down("Enter");
     await page.keyboard.up("Enter");
     assert.equal(await confirm.isVisible(), true);
+    const changeTarget = page.getByRole("button", { name: "Change target" });
+    // Simulate a background update without moving focus away from the mutation button.
+    await changeTarget.evaluate((button: HTMLButtonElement) => button.click());
+    await confirm.waitFor({ state: "hidden" });
+    await changeTarget.evaluate((button: HTMLButtonElement) => button.click());
+    assert.equal(await confirm.isVisible(), false);
+    await page.keyboard.press("Enter");
+    await confirm.waitFor();
     const [deleted] = await Promise.all([
       page.waitForResponse((response) =>
         response.url().endsWith("/__fleet/api/mutations/deleteNote"),

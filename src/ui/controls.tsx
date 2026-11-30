@@ -310,18 +310,19 @@ export function Select({
   const initialValue = useRef(
     value === undefined ? (defaultValue ?? (placeholder ? "" : undefined)) : undefined,
   ).current;
+  const hasChanged = useRef(false);
   useLayoutEffect(() => {
     const select = ref.current;
-    if (!select || initialValue === undefined) return;
+    if (!select || value !== undefined || initialValue === undefined) return;
     // Native selects take their defaults from their options.
     const initialOption = Array.from(select.options).find(
       (option) => option.value === initialValue,
     );
-    if (initialOption) {
-      initialOption.defaultSelected = true;
-      initialOption.selected = true;
-    }
-  }, [initialValue]);
+    if (!initialOption || initialOption.defaultSelected) return;
+    const selected = select.value;
+    initialOption.defaultSelected = true;
+    select.value = hasChanged.current ? selected : initialValue;
+  }, [initialValue, options, placeholder, value]);
   return (
     <select
       {...rest}
@@ -329,7 +330,10 @@ export function Select({
       ref={ref}
       class={cx("fl-input", className)}
       value={value}
-      onChange={onValue ? (event) => onValue(event.currentTarget.value) : undefined}
+      onChange={(event) => {
+        hasChanged.current = true;
+        onValue?.(event.currentTarget.value);
+      }}
     >
       {placeholder && (
         <option value="" disabled>

@@ -143,7 +143,7 @@ render(<App />, document.getElementById('app')!);
 - Use `Field` with `Input`, `Textarea`, or `Select` to connect a label, hint, and error to a control. Use `MutationForm` for a form that sends its fields to one mutation. It sends numbers as numbers, blank number fields as `null`, and checkboxes as booleans. Other fields send strings. Keep input validation in the server handler.
 - Use `QueryView` for loading and query errors. Pass `empty` to display a message for an empty array or `null`. Use `MutationButton` for a single action and `confirm` when it requires a second click.
 
-The kit follows the device's color scheme. Set `data-theme="light"` or `data-theme="dark"` on the document root to select a theme. Use unlayered app CSS to override styles in `@layer fleet`.
+`AppShell` follows the device's color scheme. Set `data-theme="light"` or `data-theme="dark"` on the document root to select a theme. If you use individual components on a custom dark page, declare `color-scheme: dark` in the page CSS so the kit can select colors for that background. Use unlayered app CSS to override styles in `@layer fleet`.
 
 ## Static assets and HTML head
 

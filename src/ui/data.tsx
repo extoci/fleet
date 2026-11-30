@@ -533,6 +533,14 @@ export interface MutationButtonProps<Result = unknown> {
   "aria-label"?: string;
 }
 
+function confirmationTarget(mutation: string, input: unknown, confirm: boolean | string) {
+  try {
+    return JSON.stringify([mutation, input ?? null, confirm]);
+  } catch {
+    return null;
+  }
+}
+
 /** A button that runs one mutation, with a loading state and error toast. */
 export function MutationButton<Result = unknown>({
   mutation,
@@ -550,26 +558,40 @@ export function MutationButton<Result = unknown>({
 }: MutationButtonProps<Result>) {
   const run = useMutation<Result, unknown>(mutation, { invalidate });
   const [busy, setBusy] = useState(false);
-  const [armed, setArmed] = useState(false);
+  const [armedFor, setArmedFor] = useState<string | null>(null);
+  const confirmation = confirm && !disabled ? confirmationTarget(mutation, input, confirm) : null;
+  const armed = confirmation !== null && armedFor === confirmation;
   const pending = useRef(false);
+  useLayoutEffect(() => {
+    setArmedFor(null);
+  }, [confirmation]);
   useEffect(() => {
     if (!armed) return;
-    const timer = setTimeout(() => setArmed(false), 3000);
+    const timer = setTimeout(() => setArmedFor(null), 3000);
     return () => clearTimeout(timer);
   }, [armed]);
 
   async function click() {
-    if (pending.current) return;
-    if (confirm && !armed) {
-      setArmed(true);
-      return;
+    if (pending.current || disabled) return;
+    let payload = input;
+    if (confirm) {
+      if (confirmation === null) {
+        toast("This action needs valid JSON input.", { tone: "danger" });
+        return;
+      }
+      if (!armed) {
+        setArmedFor(confirmation);
+        return;
+      }
+      // Send the same payload the user confirmed, even if the object was changed in place.
+      [, payload] = JSON.parse(confirmation);
     }
-    setArmed(false);
+    setArmedFor(null);
     pending.current = true;
     setBusy(true);
     let result: Result;
     try {
-      result = await run(input);
+      result = await run(payload);
     } catch (error) {
       toast(errorMessage(error, "That did not work."), { tone: "danger" });
       return;
@@ -590,7 +612,7 @@ export function MutationButton<Result = unknown>({
       loading={busy}
       disabled={disabled}
       onClick={click}
-      onBlur={() => setArmed(false)}
+      onBlur={() => setArmedFor(null)}
       onKeyDown={(event) => {
         if (confirm && event.key === "Enter" && event.repeat) event.preventDefault();
       }}

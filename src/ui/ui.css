@@ -111,6 +111,23 @@
 
   /* ---------- Base ---------- */
 
+  @supports (color: light-dark(black, white)) {
+    :root {
+      --fl-content-muted: light-dark(#595959, #a0a0a0);
+      --fl-content-danger: light-dark(#b91c1c, #f87171);
+    }
+  }
+
+  /* Text on a Fleet surface uses that surface's palette. */
+  :where(.fl-shell, .fl-card, .fl-dialog, .fl-notice, .fl-stat, .fl-table-wrap, .fl-toast) {
+    --fl-content-muted: var(--fl-muted);
+    --fl-content-danger: var(--fl-danger);
+  }
+
+  :root:is([data-theme="light"], [data-theme="dark"]) {
+    color-scheme: var(--fl-color-scheme);
+  }
+
   :where(
     .fl-shell,
     .fl-container,
@@ -191,11 +208,11 @@
   }
 
   .fl-text--muted {
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
   }
 
   .fl-text--danger {
-    color: var(--fl-danger);
+    color: var(--fl-content-danger, inherit);
   }
 
   .fl-text--sm {
@@ -428,7 +445,7 @@
   .fl-page__description {
     max-width: 52ch;
     margin: 0;
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
   }
 
   .fl-dither {
@@ -558,7 +575,7 @@
 
   .fl-btn--ghost {
     background: transparent;
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
   }
 
   .fl-btn--ghost:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
@@ -568,7 +585,7 @@
 
   .fl-btn--danger {
     border-color: color-mix(in srgb, var(--fl-danger) 40%, transparent);
-    background: var(--fl-danger-soft);
+    background: linear-gradient(var(--fl-danger-soft), var(--fl-danger-soft)) var(--fl-surface);
     color: var(--fl-danger);
   }
 
@@ -647,20 +664,20 @@
 
   .fl-field__optional {
     margin-left: 6px;
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
     font-weight: 400;
     font-size: 14px;
   }
 
   .fl-field__hint {
     margin: 0;
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
     font-size: 14px;
   }
 
   .fl-field__error {
     margin: 0;
-    color: var(--fl-danger);
+    color: var(--fl-content-danger, inherit);
     font-size: 14px;
   }
 
@@ -742,7 +759,7 @@
   }
 
   .fl-check input:disabled + span {
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
   }
 
   .fl-switch {
@@ -799,7 +816,7 @@
     padding: 0 9px;
     border: 1px solid var(--fl-border-strong);
     border-radius: 999px;
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
     font-size: 13px;
     font-weight: 500;
     line-height: 1;
@@ -820,19 +837,19 @@
 
   .fl-badge--success {
     border-color: transparent;
-    background: var(--fl-success-soft);
+    background: linear-gradient(var(--fl-success-soft), var(--fl-success-soft)) var(--fl-surface);
     color: var(--fl-success);
   }
 
   .fl-badge--warning {
     border-color: transparent;
-    background: var(--fl-warning-soft);
+    background: linear-gradient(var(--fl-warning-soft), var(--fl-warning-soft)) var(--fl-surface);
     color: var(--fl-warning);
   }
 
   .fl-badge--danger {
     border-color: transparent;
-    background: var(--fl-danger-soft);
+    background: linear-gradient(var(--fl-danger-soft), var(--fl-danger-soft)) var(--fl-surface);
     color: var(--fl-danger);
   }
 
@@ -946,7 +963,7 @@
   .fl-empty__body {
     max-width: 42ch;
     margin: 0;
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
   }
 
   .fl-empty__action {
@@ -958,7 +975,7 @@
     align-items: center;
     gap: 10px;
     padding: 20px 0;
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
   }
 
   .fl-skeleton {
@@ -1016,8 +1033,11 @@
     transition: background 120ms var(--fl-ease);
   }
 
-  .fl-list__item--link:hover {
+  .fl-list__item--link:is(:hover, :has(.fl-list__select:focus-visible)) {
+    --fl-content-muted: var(--fl-muted);
+    --fl-content-danger: var(--fl-danger);
     background: var(--fl-surface-hover);
+    color: var(--fl-fg);
   }
 
   .fl-list__select {
@@ -1057,14 +1077,14 @@
   }
 
   .fl-list__description {
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
     font-size: 14px;
     overflow-wrap: anywhere;
   }
 
   .fl-list__meta {
     flex-shrink: 0;
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
     font-size: 14px;
     font-variant-numeric: tabular-nums;
   }
@@ -1152,14 +1172,14 @@
     padding: 0 12px;
     border: 0;
     background: none;
-    color: var(--fl-muted);
+    color: var(--fl-content-muted, inherit);
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
   }
 
   .fl-tabs__tab:is(:hover, :focus-visible) {
-    color: var(--fl-fg);
+    color: inherit;
   }
 
   .fl-tabs__tab:focus-visible {
@@ -1167,7 +1187,7 @@
   }
 
   .fl-tabs__tab[aria-selected="true"] {
-    color: var(--fl-fg);
+    color: inherit;
   }
 
   .fl-tabs__tab[aria-selected="true"]::after {
@@ -1176,7 +1196,7 @@
     bottom: -1px;
     left: 8px;
     height: 2px;
-    background: var(--fl-fg);
+    background: currentColor;
     content: "";
   }
 
