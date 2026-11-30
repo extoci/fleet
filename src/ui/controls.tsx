@@ -4,7 +4,7 @@ import type {
   TargetedKeyboardEvent,
   TargetedMouseEvent,
 } from "preact";
-import { useContext, useId } from "preact/hooks";
+import { useContext, useId, useLayoutEffect, useRef } from "preact/hooks";
 import { cx, FieldContext } from "./shared.ts";
 
 /* ---------- Button ---------- */
@@ -305,15 +305,29 @@ export function Select({
   ...rest
 }: SelectProps) {
   const field = useFieldProps(id, invalid);
+  const ref = useRef<HTMLSelectElement>(null);
+  const initialValue = useRef(
+    value === undefined ? (defaultValue ?? (placeholder ? "" : undefined)) : undefined,
+  ).current;
+  useLayoutEffect(() => {
+    const select = ref.current;
+    if (!select || initialValue === undefined) return;
+    // Native selects take their defaults from their options.
+    const initialOption = Array.from(select.options).find(
+      (option) => option.value === initialValue,
+    );
+    if (initialOption) {
+      initialOption.defaultSelected = true;
+      initialOption.selected = true;
+    }
+  }, [initialValue]);
   return (
     <select
       {...rest}
       {...field}
+      ref={ref}
       class={cx("fl-input", className)}
       value={value}
-      defaultValue={
-        placeholder && value === undefined && defaultValue === undefined ? "" : defaultValue
-      }
       onChange={onValue ? (event) => onValue(event.currentTarget.value) : undefined}
     >
       {placeholder && (

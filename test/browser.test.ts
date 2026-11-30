@@ -245,18 +245,29 @@ if (useState !== preactUseState || reactRender !== compatRender)
       client,
       `
       import { render } from "preact";
-      import { AppShell, List, MutationForm, Page, QueryView } from "fleet/ui";
-      render(
-        <AppShell title="Notes">
-          <Page title="Notes with Fleet UI">
-            <MutationForm mutation="addNote" fields={{ text: { label: "New note" } }} submitLabel="Save note" />
-            <QueryView query="notes" empty="No notes yet.">
-              {(notes) => <List items={notes} title={(note) => note.text} />}
-            </QueryView>
-          </Page>
-        </AppShell>,
-        document.getElementById("app"),
-      );
+      import { useState } from "preact/hooks";
+      import { AppShell, Button, Field, List, MutationForm, Page, QueryView, Select } from "fleet/ui";
+      function App() {
+        const [query, setQuery] = useState("notes");
+        return (
+          <AppShell title="Notes">
+            <Page title="Notes with Fleet UI">
+              <MutationForm mutation="addNote" fields={{ text: { label: "New note" } }} submitLabel="Save note" />
+              <form>
+                <Field label="Folder">
+                  <Select required options={["Work", "Home"]} placeholder="Choose a folder" />
+                </Field>
+                <Button type="reset">Reset folder</Button>
+              </form>
+              <Button onClick={() => setQuery("unavailableNotes")}>Change query</Button>
+              <QueryView query={query} empty="No notes yet.">
+                {(notes) => <List items={notes} title={(note) => note.text} />}
+              </QueryView>
+            </Page>
+          </AppShell>
+        );
+      }
+      render(<App />, document.getElementById("app"));
       `,
     );
     await page.getByRole("heading", { name: "Notes with Fleet UI" }).waitFor();
@@ -284,6 +295,16 @@ if (useState !== preactUseState || reactRender !== compatRender)
     assert.equal(saved.status(), 200);
     assert.equal((await saved.json()).value.text, "Saved with Fleet UI");
     await page.getByText("Saved with Fleet UI", { exact: true }).waitFor();
+    const folder = page.getByRole("combobox", { name: "Folder" });
+    assert.equal(await folder.inputValue(), "");
+    await folder.selectOption("Work");
+    assert.equal(await folder.inputValue(), "Work");
+    await page.getByRole("button", { name: "Reset folder" }).click();
+    assert.equal(await folder.inputValue(), "");
+
+    await page.getByRole("button", { name: "Change query" }).click();
+    await page.getByRole("alert").getByText("Could not load").waitFor();
+    assert.equal(await page.getByText("Saved with Fleet UI", { exact: true }).count(), 0);
     assert.deepEqual(errors, []);
 
     await page.addInitScript(() => {

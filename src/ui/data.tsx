@@ -41,7 +41,12 @@ export interface QueryViewProps<T> {
  * Runs a query and handles loading, error, and empty states for you.
  * Stays live: refreshes on data changes like useQuery.
  */
-export function QueryView<T = unknown>({
+export function QueryView<T = unknown>(props: QueryViewProps<T>) {
+  const { query, input } = props;
+  return <QueryResult key={JSON.stringify([query, input ?? null])} {...props} />;
+}
+
+function QueryResult<T>({
   query,
   input,
   pollMs,
