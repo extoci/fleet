@@ -234,7 +234,7 @@ test("fleet logs supports line counts, daemon logs, and following appended lines
   assert.match(followed, /rotation-end/);
 });
 
-test("fleet check passes the starter app and reports type errors as JSON", async () => {
+test("fleet check checks the starter, including optional Fleet UI props", async () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-check-"));
   cleanups.push(() => fs.rmSync(temporary, { recursive: true, force: true }));
   const home = path.join(temporary, "state");
@@ -245,7 +245,14 @@ test("fleet check passes the starter app and reports type errors as JSON", async
   assert.equal(passed.ok, true);
   assert.deepEqual(passed.errors, []);
 
-  fs.appendFileSync(path.join(app, "server", "index.ts"), "\nconst bad: string = 1;\n");
+  const client = path.join(app, "client", "index.tsx");
+  const ui =
+    'import { Button } from "fleet/ui";\nconst button = <Button variant="primary">Save</Button>;\n';
+  fs.writeFileSync(client, ui);
+  const kit = await exec(process.execPath, [cli, "--home", home, "check", "notes", "--json"]);
+  assert.equal(JSON.parse(kit.stdout).ok, true);
+
+  fs.writeFileSync(client, ui.replace('"primary"', '"invalid"'));
   const failure = await exec(process.execPath, [
     cli,
     "--home",
@@ -259,7 +266,7 @@ test("fleet check passes the starter app and reports type errors as JSON", async
   );
   const result = JSON.parse(String(failure.stdout)) as { ok: boolean; errors: string[] };
   assert.equal(result.ok, false);
-  assert.match(result.errors[0], /server\/index\.ts\(\d+,\d+\): error TS2322/);
+  assert.match(result.errors[0], /client\/index\.tsx\(\d+,\d+\): error TS2322/);
 });
 
 async function setupLocal() {

@@ -18,6 +18,7 @@ import {
 } from "./events.ts";
 import { Gate, sameSecret } from "./gate.ts";
 import {
+  BODY_FONT_ROUTE,
   escape,
   FONT_ROUTE,
   type GateAppView,
@@ -37,18 +38,24 @@ import { acquire, type FleetConfig, hostname, read, readAliases, secret, write }
 
 class BodyLimitError extends Error {}
 
-let cachedHeadingFont: Buffer | null | undefined;
-function headingFont(): Buffer | null {
-  if (cachedHeadingFont !== undefined) return cachedHeadingFont;
+const cachedFonts = new Map<string, Buffer | null>();
+function bundledFont(file: string): Buffer | null {
+  const cached = cachedFonts.get(file);
+  if (cached !== undefined) return cached;
+  let font: Buffer | null;
   try {
-    cachedHeadingFont = fs.readFileSync(
-      fileURLToPath(new URL("./assets/GeistPixel-Square.woff2", import.meta.url)),
-    );
+    font = fs.readFileSync(fileURLToPath(new URL(`./assets/${file}`, import.meta.url)));
   } catch {
-    cachedHeadingFont = null;
+    font = null;
   }
-  return cachedHeadingFont;
+  cachedFonts.set(file, font);
+  return font;
 }
+const headingFont = () => bundledFont("GeistPixel-Square.woff2");
+const fontRoutes: Record<string, string> = {
+  [FONT_ROUTE]: "GeistPixel-Square.woff2",
+  [BODY_FONT_ROUTE]: "Geist-Variable.woff2",
+};
 
 export async function body(request: IncomingMessage, limit = 1_048_576): Promise<string> {
   const chunks: Buffer[] = [];
@@ -499,10 +506,10 @@ export async function start(home: string, options: StartOptions = {}) {
       const url = new URL(request.url || "/", `https://${request.headers.host}`);
       if (
         !alias &&
-        url.pathname === FONT_ROUTE &&
+        Object.hasOwn(fontRoutes, url.pathname) &&
         (request.method === "GET" || request.method === "HEAD")
       ) {
-        const font = headingFont();
+        const font = bundledFont(fontRoutes[url.pathname]!);
         if (!font) {
           send(response, 404, "", "text/plain");
           return;

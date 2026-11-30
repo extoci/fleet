@@ -3,12 +3,12 @@ import fs from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { parseEnv, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import zlib from "node:zlib";
-import type { BunPlugin } from "bun";
 import type { OperationKind, OperationMap } from "./app-definition.ts";
+import { fleetClientPlugin } from "./client-plugin.ts";
 import {
   type EmittedEvent,
   type EmitResult,
@@ -35,33 +35,6 @@ import {
   readShared,
   write,
 } from "./state.ts";
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const packageRoot = path.resolve(here, "..");
-
-const reactAliases: Record<string, string> = {
-  react: "preact/compat",
-  "react-dom": "preact/compat",
-  "react-dom/client": "preact/compat/client",
-  "react/jsx-runtime": "preact/jsx-runtime",
-  "react/jsx-dev-runtime": "preact/jsx-dev-runtime",
-};
-
-const fleetClientPlugin: BunPlugin = {
-  name: "fleet-client",
-  setup(build) {
-    build.onResolve({ filter: /^fleet\/client$/ }, () => ({
-      path: path.join(here, "client.ts"),
-    }));
-    build.onResolve({ filter: /^(preact|react|react-dom)(\/|$)/ }, ({ path: specifier }) => {
-      const target =
-        specifier === "preact" || specifier.startsWith("preact/")
-          ? specifier
-          : reactAliases[specifier];
-      if (target) return { path: Bun.resolveSync(target, packageRoot) };
-    });
-  },
-};
 
 interface SignatureResult {
   stamp: string;

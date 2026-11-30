@@ -45,10 +45,13 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          # Separate key: lint pulls bun@canary into the cache, keep it out of the shared one
           key: ${{ runner.os }}-bun-web-checks-${{ hashFiles('web/bun.lock') }}
       - run: bun install --frozen-lockfile
-      - run: bun run check && bun run typecheck && bun run format:check && bun run lint -- --max-warnings 0
+      - run: bun run check && bun run typecheck && bun run format:check
+      - run: bun run lint -- --max-warnings 0
+        env:
+          # Bun's rolling canary package needs a fresh bunx install.
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/fleet-web-lint-cache
       - run: bun test
 
   web-build:

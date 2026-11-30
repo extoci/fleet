@@ -21,6 +21,8 @@ To schedule a job, add {"name":"dailyCheck","everySeconds":86400} to the jobs ar
 
 Import useQuery, useMutation, and call from fleet/client. Fleet provides Preact. Do not install Preact in the app. useQuery returns { data, error } — data starts as undefined and error as null. Use call(kind, name, input) — kind is queries or mutations — to write without refetching all queries.
 
+For Fleet-styled UI, import components from fleet/ui. Use AppShell and Page for the layout, Section and List for collections, and Field with Input for custom forms. QueryView wraps a named query with loading, error, and optional empty states. MutationForm sends its named fields to a mutation and displays validation and server errors. Keep validation in the server handler. fleet check ${name} checks the kit's props. See https://fleet.extoci.lol/docs/apps#fleet-ui-kit for a complete example.
+
 useQuery refreshes immediately when Fleet pushes a data-change event, when the tab becomes visible, and when the event stream reconnects; it does not poll on an interval by default. Pass useQuery(name, input, { pollMs }) with a positive interval only when an app explicitly needs polling. useMutation(name, { invalidate }) refreshes all active queries by default. Set invalidate to an array of query names or to false to skip the local refresh. Pass { keepalive: true } as the fourth argument to call for a small write during page unload.
 
 Put static files in public/. Set title, themeColor, icon, or manifest in fleet.json to change the HTML head — never change name or id. Use paths from the site root, such as /icon.svg, for icon and manifest.

@@ -241,6 +241,145 @@ if (useState !== preactUseState || reactRender !== compatRender)
     assert.match(log, /Client error: Browser rejection/);
     errors.length = 0;
 
+    write(
+      client,
+      `
+      import { render } from "preact";
+      import { useState } from "preact/hooks";
+      import { AppShell, Button, Field, List, MutationButton, MutationForm, Page, QueryView, Select } from "fleet/ui";
+      function App() {
+        const [query, setQuery] = useState("notes");
+        const [folders, setFolders] = useState([]);
+        const [differentTarget, setDifferentTarget] = useState(false);
+        return (
+          <AppShell title="Notes">
+            <Page title="Notes with Fleet UI">
+              <MutationForm
+                mutation="addNote"
+                fields={{ elements: { label: "New note" } }}
+                transform={({ elements }) => ({ text: elements })}
+                submitLabel="Save note"
+              />
+              <form>
+                <Field label="Folder">
+                  <Select required options={["Work", "Home"]} placeholder="Choose a folder" />
+                </Field>
+                <Field label="Default folder">
+                  <Select options={folders} defaultValue="Home" />
+                </Field>
+                <Button type="reset">Reset folder</Button>
+              </form>
+              <Button onClick={() => setFolders(["Work", "Home"])}>Load folders</Button>
+              <Button onClick={() => setDifferentTarget((previous) => !previous)}>Change target</Button>
+              <Button onClick={() => setQuery("unavailableNotes")}>Change query</Button>
+              <QueryView query={query} empty="No notes yet.">
+                {(notes) => (
+                  <List
+                    items={notes}
+                    title={(note) => note.text}
+                    actions={(note) => (
+                      <MutationButton
+                        mutation="deleteNote"
+                        input={{ id: differentTarget ? "different-id" : note.id }}
+                        confirm
+                      >
+                        Delete
+                      </MutationButton>
+                    )}
+                  />
+                )}
+              </QueryView>
+            </Page>
+          </AppShell>
+        );
+      }
+      render(<App />, document.getElementById("app"));
+      `,
+    );
+    await page.getByRole("heading", { name: "Notes with Fleet UI" }).waitFor();
+    await page.getByText("My phone can use this app.", { exact: true }).waitFor();
+    await page.waitForFunction(() =>
+      ["Fleet Geist", "Fleet Geist Pixel Square"].every((family) =>
+        [...document.fonts].some(
+          (font) => font.family.replaceAll('"', "") === family && font.status === "loaded",
+        ),
+      ),
+    );
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+    );
+
+    const save = page.getByRole("button", { name: "Save note" });
+    const noteInput = page.getByLabel("New note");
+    await noteInput.evaluate((element) => {
+      element.addEventListener(
+        "focus",
+        () => {
+          const description = element.getAttribute("aria-describedby");
+          (element as HTMLElement).dataset.errorOnFocus = String(
+            description && document.getElementById(description)?.textContent === "Required.",
+          );
+        },
+        { once: true },
+      );
+    });
+    await save.click();
+    assert.equal(await noteInput.getAttribute("aria-invalid"), "true");
+    assert.equal(await noteInput.getAttribute("data-error-on-focus"), "true");
+    await noteInput.fill("Saved with Fleet UI");
+    const [saved] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/__fleet/api/mutations/addNote")),
+      save.click(),
+    ]);
+    assert.equal(saved.status(), 200);
+    assert.equal((await saved.json()).value.text, "Saved with Fleet UI");
+    await page.getByText("Saved with Fleet UI", { exact: true }).waitFor();
+    const folder = page.getByRole("combobox", { name: "Folder", exact: true });
+    assert.equal(await folder.inputValue(), "");
+    await folder.selectOption("Work");
+    assert.equal(await folder.inputValue(), "Work");
+    await page.getByRole("button", { name: "Load folders" }).click();
+    const defaultFolder = page.getByRole("combobox", { name: "Default folder" });
+    assert.equal(await defaultFolder.inputValue(), "Home");
+    await defaultFolder.selectOption("Work");
+    await page.getByRole("button", { name: "Reset folder" }).click();
+    assert.equal(await folder.inputValue(), "");
+    assert.equal(await defaultFolder.inputValue(), "Home");
+
+    const originalNote = page
+      .getByRole("listitem")
+      .filter({ hasText: "My phone can use this app." });
+    await originalNote.getByRole("button", { name: "Delete" }).focus();
+    await page.keyboard.down("Enter");
+    const confirm = originalNote.getByRole("button", { name: "Confirm?" });
+    await confirm.waitFor();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.equal(await confirm.isVisible(), true);
+    const changeTarget = page.getByRole("button", { name: "Change target" });
+    // Simulate a background update without moving focus away from the mutation button.
+    await changeTarget.evaluate((button: HTMLButtonElement) => button.click());
+    await confirm.waitFor({ state: "hidden" });
+    await changeTarget.evaluate((button: HTMLButtonElement) => button.click());
+    assert.equal(await confirm.isVisible(), false);
+    await page.keyboard.press("Enter");
+    await confirm.waitFor();
+    const [deleted] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.url().endsWith("/__fleet/api/mutations/deleteNote"),
+      ),
+      page.keyboard.press("Enter"),
+    ]);
+    assert.equal(deleted.status(), 200);
+    assert.equal((await deleted.json()).value, null);
+    await originalNote.waitFor({ state: "detached" });
+
+    await page.getByRole("button", { name: "Change query" }).click();
+    await page.getByRole("alert").getByText("Could not load").waitFor();
+    assert.equal(await page.getByText("Saved with Fleet UI", { exact: true }).count(), 0);
+    assert.deepEqual(errors, []);
+
     await page.addInitScript(() => {
       const win = window as unknown as {
         requests: Array<{ route: string; keepalive?: boolean }>;

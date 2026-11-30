@@ -3,6 +3,7 @@ import { useState } from 'preact/hooks';
 import { useMutation, useQuery } from 'fleet/client';
 import './style.css';
 
+// Import from 'fleet/ui' to use Fleet-styled components in this app.
 type Note = {
   id: string;
   text: string;
