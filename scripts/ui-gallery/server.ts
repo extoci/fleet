@@ -175,6 +175,9 @@ const server = Bun.serve({
       }
       return new Response(page(), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
+    if (url.pathname === "/favicon.ico") {
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname === "/app.js") {
       return new Response(assets.js, { headers: { "Content-Type": "text/javascript" } });
     }

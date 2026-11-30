@@ -100,6 +100,7 @@ export interface DialogProps {
 export function Dialog({ open, onClose, title, actions, children }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const startedInside = useRef(false);
   const titleId = useId();
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -114,6 +115,13 @@ export function Dialog({ open, onClose, title, actions, children }: DialogProps)
       returnFocus.current = null;
     }
   }, [open]);
+  useLayoutEffect(
+    () => () => {
+      returnFocus.current?.focus({ preventScroll: true });
+      returnFocus.current = null;
+    },
+    [],
+  );
   return (
     <dialog
       ref={ref}
@@ -126,8 +134,13 @@ export function Dialog({ open, onClose, title, actions, children }: DialogProps)
       onClose={(event) => {
         if (open && !event.currentTarget.open) onClose();
       }}
+      onPointerDown={(event) => {
+        startedInside.current = event.target !== event.currentTarget;
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        const inside = startedInside.current;
+        startedInside.current = false;
+        if (!inside && event.target === event.currentTarget) onClose();
       }}
     >
       {open && (
@@ -243,6 +256,15 @@ interface ToastItem {
 let toasts: ToastItem[] = [];
 let nextToast = 1;
 const toastListeners = new Set<() => void>();
+const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function clearToastTimer(id: number) {
+  const timer = toastTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    toastTimers.delete(id);
+  }
+}
 
 function setToasts(next: ToastItem[]) {
   toasts = next;
@@ -250,7 +272,9 @@ function setToasts(next: ToastItem[]) {
 }
 
 export function dismissToast(id: number): void {
-  setToasts(toasts.filter((item) => item.id !== id));
+  clearToastTimer(id);
+  const next = toasts.filter((item) => item.id !== id);
+  if (next.length !== toasts.length) setToasts(next);
 }
 
 /**
@@ -262,9 +286,16 @@ export function toast(
   { tone = "neutral", duration }: { tone?: ToastTone; duration?: number } = {},
 ): number {
   const id = nextToast++;
+  if (toasts.length >= 4) {
+    for (const evicted of toasts.slice(0, toasts.length - 3)) clearToastTimer(evicted.id);
+  }
   setToasts([...toasts.slice(-3), { id, message, tone }]);
   const ms = duration ?? (tone === "danger" ? 7000 : 4000);
-  if (ms > 0) setTimeout(() => dismissToast(id), ms);
+  if (ms > 0)
+    toastTimers.set(
+      id,
+      setTimeout(() => dismissToast(id), ms),
+    );
   return id;
 }
 

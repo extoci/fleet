@@ -142,8 +142,14 @@
     box-sizing: border-box;
   }
 
+  :where(html:has(> body > #app > .fl-shell)) {
+    color-scheme: var(--fl-color-scheme);
+    background: var(--fl-bg);
+  }
+
   :where(body:has(> #app > .fl-shell)) {
     margin: 0;
+    background: var(--fl-bg);
   }
 
   :where(.fl-btn, .fl-input, .fl-tabs__tab, .fl-toast > button) {
@@ -341,7 +347,11 @@
     text-decoration: none;
   }
 
-  .fl-shell__brand img {
+  .fl-shell__mark {
+    display: inline-flex;
+  }
+
+  .fl-shell__mark svg {
     display: block;
   }
 
@@ -593,9 +603,15 @@
     border-color: var(--fl-danger);
   }
 
-  .fl-btn--confirm {
+  .fl-btn.fl-btn--confirm {
     border-color: var(--fl-danger);
     background: var(--fl-danger);
+    color: var(--fl-bg);
+  }
+
+  .fl-btn.fl-btn--confirm:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
+    border-color: var(--fl-danger);
+    background: color-mix(in srgb, var(--fl-danger) 88%, var(--fl-bg));
     color: var(--fl-bg);
   }
 
@@ -712,6 +728,7 @@
   .fl-input:disabled {
     background: var(--fl-disabled);
     color: var(--fl-muted);
+    cursor: default;
   }
 
   .fl-input[aria-invalid="true"] {
@@ -758,6 +775,11 @@
     cursor: pointer;
   }
 
+  .fl-check:has(input:disabled),
+  .fl-check input:disabled {
+    cursor: default;
+  }
+
   .fl-check input:disabled + span {
     color: var(--fl-content-muted, inherit);
   }
@@ -800,6 +822,10 @@
   .fl-switch:checked::after {
     background: var(--fl-primary-fg);
     transform: translateX(16px);
+  }
+
+  .fl-switch:disabled {
+    opacity: 0.55;
   }
 
   .fl-check:has(.fl-switch) {
@@ -874,6 +900,14 @@
 
   .fl-notice > strong {
     font-weight: 600;
+  }
+
+  .fl-notice__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--fl-space-sm);
   }
 
   .fl-notice--info {
@@ -1051,6 +1085,10 @@
     content: "";
   }
 
+  .fl-list__select:focus-visible {
+    outline: none;
+  }
+
   .fl-list__select:focus-visible::after {
     outline: 2px solid var(--fl-focus);
     outline-offset: -2px;
@@ -1214,6 +1252,7 @@
     border-radius: var(--fl-radius-lg);
     background: var(--fl-surface);
     color: var(--fl-fg);
+    color-scheme: var(--fl-color-scheme);
     box-shadow: var(--fl-shadow);
   }
 
@@ -1340,6 +1379,10 @@
   .fl-form--inline {
     flex-flow: row wrap;
     align-items: flex-end;
+  }
+
+  .fl-form--inline:has(> .fl-field > .fl-field__label.fl-visually-hidden) {
+    align-items: flex-start;
   }
 
   .fl-form--inline > .fl-field {

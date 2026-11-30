@@ -3,7 +3,9 @@ import wordmarkSvg from "../../templates/public/fleet/wordmark.svg" with { type:
 import { Toaster } from "./feedback.tsx";
 import { cx, type Gap, gapStyle } from "./shared.ts";
 
-const wordmark = `data:image/svg+xml,${encodeURIComponent(wordmarkSvg)}`;
+const wordmark = wordmarkSvg
+  .replace(/<style>[\s\S]*?<\/style>/, "")
+  .replace(/width="96" height="32"/, 'width="84" height="28"');
 
 export type Width = "md" | "lg" | "full";
 
@@ -44,7 +46,12 @@ export function AppShell({
       <header class="fl-shell__bar">
         <div class="fl-container fl-shell__inner">
           <a class="fl-shell__brand" href="/">
-            <img src={wordmark} alt="Fleet" width={84} height={28} />
+            <span
+              class="fl-shell__mark"
+              aria-hidden="true"
+              dangerouslySetInnerHTML={{ __html: wordmark }}
+            />
+            <span class="fl-visually-hidden">Fleet</span>
             {title && <span class="fl-shell__title">{title}</span>}
           </a>
           {nav && nav.length > 0 && (

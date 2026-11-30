@@ -191,11 +191,15 @@ export function Field({
   );
 }
 
-function useFieldProps(id: string | undefined, invalid: boolean | undefined) {
+function useFieldProps(
+  id: string | undefined,
+  invalid: boolean | undefined,
+  describedBy: string | undefined,
+) {
   const field = useContext(FieldContext);
   return {
     id: field?.id ?? id,
-    "aria-describedby": field?.describedBy,
+    "aria-describedby": [field?.describedBy, describedBy].filter(Boolean).join(" ") || undefined,
     "aria-invalid": invalid || field?.invalid || undefined,
   };
 }
@@ -213,6 +217,7 @@ interface ControlProps {
   invalid?: boolean;
   class?: string;
   "aria-label"?: string;
+  "aria-describedby"?: string;
 }
 
 export type InputType =
@@ -246,12 +251,13 @@ export interface InputProps extends ControlProps {
 export function Input({
   id,
   invalid,
+  "aria-describedby": describedBy,
   class: className,
   type = "text",
   onValue,
   ...rest
 }: InputProps) {
-  const field = useFieldProps(id, invalid);
+  const field = useFieldProps(id, invalid, describedBy);
   return (
     <input
       {...rest}
@@ -269,12 +275,20 @@ export interface TextareaProps extends ControlProps {
   defaultValue?: string;
   onValue?: (value: string) => void;
   onKeyDown?: (event: TargetedKeyboardEvent<HTMLTextAreaElement>) => void;
+  onBlur?: (event: TargetedFocusEvent<HTMLTextAreaElement>) => void;
   rows?: number;
   maxLength?: number;
 }
 
-export function Textarea({ id, invalid, class: className, onValue, ...rest }: TextareaProps) {
-  const field = useFieldProps(id, invalid);
+export function Textarea({
+  id,
+  invalid,
+  "aria-describedby": describedBy,
+  class: className,
+  onValue,
+  ...rest
+}: TextareaProps) {
+  const field = useFieldProps(id, invalid, describedBy);
   return (
     <textarea
       {...rest}
@@ -292,11 +306,13 @@ export interface SelectProps extends Omit<ControlProps, "readOnly"> {
   value?: string;
   defaultValue?: string;
   onValue?: (value: string) => void;
+  onBlur?: (event: TargetedFocusEvent<HTMLSelectElement>) => void;
 }
 
 export function Select({
   id,
   invalid,
+  "aria-describedby": describedBy,
   class: className,
   options,
   placeholder,
@@ -305,7 +321,7 @@ export function Select({
   defaultValue,
   ...rest
 }: SelectProps) {
-  const field = useFieldProps(id, invalid);
+  const field = useFieldProps(id, invalid, describedBy);
   const ref = useRef<HTMLSelectElement>(null);
   const initialValue = useRef(
     value === undefined ? (defaultValue ?? (placeholder ? "" : undefined)) : undefined,
@@ -336,7 +352,7 @@ export function Select({
       }}
     >
       {placeholder && (
-        <option value="" disabled>
+        <option value="" disabled={rest.required}>
           {placeholder}
         </option>
       )}

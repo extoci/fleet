@@ -8,6 +8,7 @@ import {
   Checkbox,
   Field,
   Input,
+  type InputProps,
   type InputType,
   Select,
   type SelectOption,
@@ -43,7 +44,14 @@ export interface QueryViewProps<T> {
  */
 export function QueryView<T = unknown>(props: QueryViewProps<T>) {
   const { query, input } = props;
-  return <QueryResult key={JSON.stringify([query, input ?? null])} {...props} />;
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <QueryResult
+      key={`${attempt}:${JSON.stringify([query, input ?? null])}`}
+      {...props}
+      onRetry={() => setAttempt((count) => count + 1)}
+    />
+  );
 }
 
 function QueryResult<T>({
@@ -54,13 +62,19 @@ function QueryResult<T>({
   isEmpty,
   loading,
   children,
-}: QueryViewProps<T>) {
+  onRetry,
+}: QueryViewProps<T> & { onRetry: () => void }) {
   const { data, error } = useQuery<T>(query, input ?? null, { pollMs });
   if (data === undefined) {
     if (error) {
       return (
         <Notice tone="danger" title="Could not load">
-          {error.message}
+          <div class="fl-notice__row">
+            <span>{error.message}</span>
+            <Button size="sm" onClick={onRetry}>
+              Retry
+            </Button>
+          </div>
         </Notice>
       );
     }
@@ -246,6 +260,8 @@ export interface FormField {
   options?: SelectOption[];
   defaultValue?: string | number | boolean;
   hideLabel?: boolean;
+  autoComplete?: string;
+  inputMode?: InputProps["inputMode"];
   maxLength?: number;
   min?: number | string;
   max?: number | string;
@@ -461,7 +477,7 @@ export function MutationForm<Result = unknown>({
             {field.type === "textarea" ? (
               <Textarea
                 {...common}
-                value={value as string}
+                value={(value as string) ?? ""}
                 rows={field.rows}
                 maxLength={field.maxLength}
                 onValue={(next) => set(name, next)}
@@ -480,14 +496,16 @@ export function MutationForm<Result = unknown>({
                 placeholder={field.placeholder ?? "Choose…"}
                 disabled={saving}
                 options={field.options ?? []}
-                value={value as string}
+                value={(value as string) ?? ""}
                 onValue={(next) => set(name, next)}
               />
             ) : (
               <Input
                 {...common}
                 type={field.type as InputType}
-                value={value as string}
+                value={(value as string) ?? ""}
+                autoComplete={field.autoComplete}
+                inputMode={field.inputMode}
                 maxLength={field.maxLength}
                 min={field.min}
                 max={field.max}
@@ -522,6 +540,7 @@ export interface MutationButtonProps<Result = unknown> {
   children: ComponentChildren;
   variant?: ButtonVariant;
   size?: ButtonSize;
+  full?: boolean;
   /** Ask for a second click before running. A string replaces the "Confirm?" label. */
   confirm?: boolean | string;
   invalidate?: string[] | false;
@@ -529,6 +548,7 @@ export interface MutationButtonProps<Result = unknown> {
   /** Shows a toast after success. Errors always show a toast. */
   successMessage?: string;
   disabled?: boolean;
+  title?: string;
   class?: string;
   "aria-label"?: string;
 }
@@ -548,11 +568,13 @@ export function MutationButton<Result = unknown>({
   children,
   variant = "secondary",
   size,
+  full,
   confirm,
   invalidate,
   onSuccess,
   successMessage,
   disabled,
+  title,
   class: className,
   "aria-label": label,
 }: MutationButtonProps<Result>) {
@@ -606,14 +628,21 @@ export function MutationButton<Result = unknown>({
   return (
     <Button
       aria-label={armed ? undefined : label}
+      title={title}
       variant={variant}
       size={size}
+      full={full}
       class={cx(armed && "fl-btn--confirm", className)}
       loading={busy}
       disabled={disabled}
       onClick={click}
       onBlur={() => setArmedFor(null)}
       onKeyDown={(event) => {
+        if (armed && event.key === "Escape") {
+          event.preventDefault();
+          setArmedFor(null);
+          return;
+        }
         if (confirm && event.key === "Enter" && event.repeat) event.preventDefault();
       }}
     >
