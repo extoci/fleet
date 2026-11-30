@@ -609,8 +609,21 @@
     color: var(--fl-primary-fg);
   }
 
+  .fl-btn--primary.fl-btn--dither {
+    border-color: transparent;
+    background: #140b24;
+    color: #ffffff;
+  }
+
   .fl-btn--primary:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
     background: var(--fl-primary-hover);
+  }
+
+  .fl-btn--primary.fl-btn--dither:is(:hover, :focus-visible):not(
+      :disabled,
+      [aria-disabled="true"]
+    ) {
+    background: #1a0e30;
   }
 
   .fl-btn--secondary {
@@ -619,9 +632,23 @@
     color: var(--fl-fg);
   }
 
+  .fl-btn--secondary.fl-btn--dither {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--fl-bg) 88%, transparent);
+    color: var(--fl-fg);
+  }
+
   .fl-btn--secondary:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
     border-color: var(--fl-input-border);
     background: var(--fl-surface-hover);
+  }
+
+  .fl-btn--secondary.fl-btn--dither:is(:hover, :focus-visible):not(
+      :disabled,
+      [aria-disabled="true"]
+    ) {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--fl-bg) 80%, transparent);
   }
 
   .fl-btn--ghost {
@@ -640,8 +667,18 @@
     color: var(--fl-danger);
   }
 
+  .fl-btn--danger.fl-btn--dither {
+    border-color: transparent;
+    background: #240c0e;
+    color: #ffffff;
+  }
+
   .fl-btn--danger:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
     border-color: var(--fl-danger);
+  }
+
+  .fl-btn--danger.fl-btn--dither:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
+    border-color: transparent;
   }
 
   .fl-btn.fl-btn--confirm {
@@ -667,7 +704,7 @@
   }
 
   .fl-btn:is(.fl-btn--secondary, .fl-btn--ghost, .fl-btn--danger):disabled {
-    opacity: 0.55;
+    opacity: 0.45;
   }
 
   .fl-btn[aria-busy="true"] {
@@ -681,48 +718,28 @@
   .fl-btn__label {
     position: relative;
     z-index: 1;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   }
 
-  .fl-btn__dither {
+  .fl-btn--ghost > .fl-btn__label,
+  .fl-btn--secondary > .fl-btn__label,
+  .fl-btn:disabled > .fl-btn__label {
+    text-shadow: none;
+  }
+
+  .fl-btn__dither,
+  .fl-btn__bloom {
     inset: 0;
     z-index: 0;
-    opacity: 0.24;
-    transition: opacity 150ms var(--fl-ease);
   }
 
-  .fl-btn--primary > .fl-btn__dither {
-    opacity: 0.42;
+  .fl-btn__bloom {
+    image-rendering: auto;
   }
 
-  .fl-btn--primary:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"])
-    > .fl-btn__dither {
-    opacity: 0.64;
-  }
-
-  .fl-btn--primary:active:not(:disabled, [aria-disabled="true"]) > .fl-btn__dither {
-    opacity: 0.74;
-  }
-
-  .fl-btn--secondary > .fl-btn__dither {
-    opacity: 0.32;
-  }
-
-  .fl-btn--secondary:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"])
-    > .fl-btn__dither {
-    opacity: 0.52;
-  }
-
-  .fl-btn--danger > .fl-btn__dither {
-    opacity: 0.34;
-  }
-
-  .fl-btn--danger:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"])
-    > .fl-btn__dither {
-    opacity: 0.54;
-  }
-
-  .fl-btn:is(:disabled, [aria-disabled="true"], .fl-btn--confirm) > .fl-btn__dither {
-    opacity: 0;
+  .fl-btn:is(:disabled, [aria-disabled="true"], .fl-btn--confirm)
+    > :is(.fl-btn__dither, .fl-btn__bloom) {
+    visibility: hidden;
   }
 
   .fl-btn[aria-busy="true"] > .fl-spinner {
