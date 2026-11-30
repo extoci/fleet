@@ -625,6 +625,14 @@ export function Tooltip({
 
   const scheduleHide = () => {
     clearTimers();
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      wrapRef.current?.contains(active) &&
+      active.matches(":focus-visible")
+    ) {
+      return;
+    }
     hideTimer.current = setTimeout(() => setOpen(false), 80);
   };
 

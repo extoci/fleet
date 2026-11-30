@@ -560,7 +560,7 @@ browserTest(
     await combo.press("Escape");
     assert.equal(await page.getByRole("listbox").count(), 0);
 
-    // 13. Tooltip: shows on hover and keyboard focus, wires aria-describedby, dismisses on Escape
+    // 13. Tooltip: shows on hover and keyboard focus, persists across pointer leave while focused, dismisses on Escape
     const tipBtn = page.getByRole("button", { name: "Sync info" });
     await tipBtn.hover();
     const tooltip = page.getByRole("tooltip", { name: "Syncs across your tailnet" });
@@ -568,6 +568,15 @@ browserTest(
     const tipId = await tooltip.getAttribute("id");
     assert.ok(tipId);
     assert.equal(await tipBtn.getAttribute("aria-describedby"), tipId);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getByRole("tooltip").count(), 0);
+    await page.mouse.move(5, 5);
+    await tipBtn.focus();
+    await tooltip.waitFor();
+    await tipBtn.hover();
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(150);
+    assert.equal(await tooltip.isVisible(), true);
     await page.keyboard.press("Escape");
     assert.equal(await page.getByRole("tooltip").count(), 0);
 
