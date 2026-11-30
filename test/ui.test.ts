@@ -576,6 +576,7 @@ browserTest(
     await page.keyboard.press("Escape");
     assert.equal(await page.getByRole("tooltip").count(), 0);
     await page.mouse.move(5, 5);
+    await page.keyboard.press("Shift");
     await tipBtn.focus();
     await tooltip.waitFor();
     await tipBtn.hover();
