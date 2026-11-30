@@ -119,7 +119,19 @@
   }
 
   /* Text on a Fleet surface uses that surface's palette. */
-  :where(.fl-shell, .fl-card, .fl-dialog, .fl-notice, .fl-stat, .fl-table-wrap, .fl-toast) {
+  :where(
+    .fl-shell,
+    .fl-card,
+    .fl-dialog,
+    .fl-sheet,
+    .fl-menu__content,
+    .fl-combobox__list,
+    .fl-tooltip,
+    .fl-notice,
+    .fl-stat,
+    .fl-table-wrap,
+    .fl-toast
+  ) {
     --fl-content-muted: var(--fl-muted);
     --fl-content-danger: var(--fl-danger);
   }
@@ -136,6 +148,12 @@
     .fl-spinner,
     .fl-switch,
     .fl-dialog,
+    .fl-sheet,
+    .fl-menu__content,
+    .fl-menu__item,
+    .fl-combobox__list,
+    .fl-combobox__option,
+    .fl-tooltip,
     .fl-toast,
     .fl-badge
   ) {
@@ -152,7 +170,15 @@
     background: var(--fl-bg);
   }
 
-  :where(.fl-btn, .fl-input, .fl-tabs__tab, .fl-toast > button) {
+  :where(
+    .fl-btn,
+    .fl-input,
+    .fl-tabs__tab,
+    .fl-sheet__close,
+    .fl-menu__item,
+    .fl-combobox__clear,
+    .fl-toast > button
+  ) {
     font: inherit;
     color: inherit;
   }
@@ -169,6 +195,9 @@
     .fl-check input,
     .fl-tabs__tab,
     .fl-tabs__panel,
+    .fl-sheet__close,
+    .fl-menu__item,
+    .fl-combobox__clear,
     .fl-toast > button
   ):focus-visible {
     outline: 2px solid var(--fl-focus);
@@ -1287,6 +1316,434 @@
     }
   }
 
+  /* ---------- Sheet ---------- */
+
+  .fl-sheet {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: var(--fl-surface);
+    color: var(--fl-fg);
+    color-scheme: var(--fl-color-scheme);
+    box-shadow: var(--fl-shadow);
+    font: 16px/1.55 var(--fl-font);
+    overflow: hidden;
+  }
+
+  .fl-sheet::backdrop {
+    background: var(--fl-overlay);
+    backdrop-filter: blur(2px);
+  }
+
+  .fl-sheet--bottom {
+    inset: auto 0 0 0;
+    width: min(100vw, 600px);
+    max-width: 100vw;
+    max-height: 88dvh;
+    margin-inline: auto;
+    border-radius: var(--fl-radius-lg) var(--fl-radius-lg) 0 0;
+  }
+
+  .fl-sheet--bottom[open] {
+    animation: fl-sheet-up 180ms var(--fl-ease);
+  }
+
+  .fl-sheet--right,
+  .fl-sheet--left {
+    width: min(100vw, 420px);
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+
+  .fl-sheet--right {
+    inset: 0 0 0 auto;
+    border-left: 1px solid var(--fl-border);
+  }
+
+  .fl-sheet--right[open] {
+    animation: fl-sheet-left 180ms var(--fl-ease);
+  }
+
+  .fl-sheet--left {
+    inset: 0 auto 0 0;
+    border-right: 1px solid var(--fl-border);
+  }
+
+  .fl-sheet--left[open] {
+    animation: fl-sheet-right 180ms var(--fl-ease);
+  }
+
+  .fl-sheet__panel {
+    display: flex;
+    flex-direction: column;
+    max-height: inherit;
+    height: 100%;
+  }
+
+  .fl-sheet__handle {
+    align-self: center;
+    width: 40px;
+    height: 4px;
+    margin-top: 10px;
+    border-radius: 999px;
+    background: var(--fl-border-strong);
+  }
+
+  .fl-sheet__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--fl-space-md);
+    padding: 20px 24px 16px;
+    border-bottom: 1px solid var(--fl-border);
+  }
+
+  .fl-sheet__intro {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .fl-sheet__description {
+    margin: 0;
+    color: var(--fl-muted);
+    font-size: 15px;
+  }
+
+  .fl-sheet__close {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    margin: -6px -8px -6px 0;
+    border: 0;
+    border-radius: var(--fl-radius-sm);
+    background: none;
+    color: var(--fl-muted);
+    cursor: pointer;
+  }
+
+  .fl-sheet__close:is(:hover, :focus-visible) {
+    background: var(--fl-surface-hover);
+    color: var(--fl-fg);
+  }
+
+  .fl-sheet__content {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--fl-space-md);
+    padding: 20px 24px;
+    overflow-y: auto;
+  }
+
+  .fl-sheet--bottom .fl-sheet__content:last-child {
+    padding-bottom: max(24px, env(safe-area-inset-bottom));
+  }
+
+  .fl-sheet__actions {
+    display: flex;
+    flex-wrap: wrap-reverse;
+    justify-content: flex-end;
+    gap: var(--fl-space-sm);
+    padding: 16px 24px;
+    border-top: 1px solid var(--fl-border);
+  }
+
+  .fl-sheet--bottom .fl-sheet__actions {
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+
+  @keyframes fl-sheet-up {
+    from {
+      opacity: 0;
+      transform: translateY(20px);
+    }
+  }
+
+  @keyframes fl-sheet-left {
+    from {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+  }
+
+  @keyframes fl-sheet-right {
+    from {
+      opacity: 0;
+      transform: translateX(-24px);
+    }
+  }
+
+  /* ---------- Menu ---------- */
+
+  .fl-menu {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .fl-menu__trigger {
+    gap: 8px;
+  }
+
+  .fl-menu__chevron {
+    font-size: 12px;
+    line-height: 1;
+    opacity: 0.72;
+  }
+
+  .fl-menu__content {
+    position: absolute;
+    z-index: 60;
+    top: calc(100% + 6px);
+    left: 0;
+    min-width: 192px;
+    max-width: min(320px, calc(100vw - 24px));
+    padding: 4px;
+    border-radius: var(--fl-radius);
+    background: var(--fl-surface);
+    color: var(--fl-fg);
+    color-scheme: var(--fl-color-scheme);
+    box-shadow: var(--fl-shadow);
+    outline: none;
+    animation: fl-pop 120ms var(--fl-ease);
+  }
+
+  .fl-menu__content--end {
+    right: 0;
+    left: auto;
+  }
+
+  .fl-menu__content[data-side="top"] {
+    top: auto;
+    bottom: calc(100% + 6px);
+  }
+
+  .fl-menu__item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    width: 100%;
+    min-height: 38px;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: var(--fl-radius-sm);
+    background: none;
+    color: var(--fl-fg);
+    font-size: 15px;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .fl-menu__item:is(:hover, :focus-visible):not([disabled]) {
+    background: var(--fl-surface-hover);
+  }
+
+  .fl-menu__item:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .fl-menu__item--danger {
+    color: var(--fl-danger);
+  }
+
+  .fl-menu__item--danger:is(:hover, :focus-visible):not([disabled]) {
+    background: var(--fl-danger-soft);
+  }
+
+  .fl-menu__item[disabled] {
+    color: var(--fl-muted);
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .fl-menu__item-label {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .fl-menu__shortcut {
+    flex-shrink: 0;
+    color: var(--fl-muted);
+    font-family: var(--fl-font-mono);
+    font-size: 12px;
+  }
+
+  .fl-menu__sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--fl-border);
+  }
+
+  /* ---------- Combobox ---------- */
+
+  .fl-combobox {
+    position: relative;
+    width: 100%;
+  }
+
+  .fl-combobox__control {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .fl-combobox__input {
+    padding-right: 36px;
+  }
+
+  .fl-combobox__input--clearable {
+    padding-right: 68px;
+  }
+
+  .fl-combobox__clear {
+    position: absolute;
+    right: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: var(--fl-radius-sm);
+    background: none;
+    color: var(--fl-muted);
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .fl-combobox__clear:is(:hover, :focus-visible) {
+    background: var(--fl-surface-hover);
+    color: var(--fl-fg);
+  }
+
+  .fl-combobox__chevron {
+    position: absolute;
+    right: 12px;
+    color: var(--fl-muted);
+    font-size: 12px;
+    line-height: 1;
+    pointer-events: none;
+  }
+
+  .fl-combobox__list {
+    position: absolute;
+    z-index: 60;
+    top: calc(100% + 6px);
+    right: 0;
+    left: 0;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 4px;
+    border-radius: var(--fl-radius);
+    background: var(--fl-surface);
+    color: var(--fl-fg);
+    color-scheme: var(--fl-color-scheme);
+    box-shadow: var(--fl-shadow);
+    animation: fl-pop 120ms var(--fl-ease);
+  }
+
+  .fl-combobox__list[data-side="top"] {
+    top: auto;
+    bottom: calc(100% + 6px);
+  }
+
+  .fl-combobox__option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 40px;
+    padding: 8px 10px;
+    border-radius: var(--fl-radius-sm);
+    cursor: pointer;
+  }
+
+  .fl-combobox__option--active {
+    background: var(--fl-surface-hover);
+  }
+
+  .fl-combobox__option--disabled {
+    color: var(--fl-muted);
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .fl-combobox__option-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .fl-combobox__option-label {
+    font-size: 15px;
+    line-height: 1.35;
+  }
+
+  .fl-combobox__option-desc {
+    color: var(--fl-muted);
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  .fl-combobox__check {
+    flex-shrink: 0;
+    color: var(--fl-focus);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .fl-combobox__empty {
+    padding: 12px 10px;
+    color: var(--fl-muted);
+    font-size: 15px;
+  }
+
+  /* ---------- Tooltip ---------- */
+
+  .fl-tooltip-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .fl-tooltip {
+    position: absolute;
+    z-index: 80;
+    left: 50%;
+    bottom: calc(100% + 8px);
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: min(260px, calc(100vw - 24px));
+    padding: 6px 10px;
+    border-radius: var(--fl-radius-sm);
+    background: var(--fl-surface);
+    color: var(--fl-fg);
+    color-scheme: var(--fl-color-scheme);
+    box-shadow: var(--fl-shadow);
+    font-size: 13px;
+    line-height: 1.4;
+    text-align: center;
+    animation: fl-tooltip-in 100ms var(--fl-ease);
+  }
+
+  .fl-tooltip[data-side="bottom"] {
+    top: calc(100% + 8px);
+    bottom: auto;
+  }
+
+  @keyframes fl-tooltip-in {
+    from {
+      opacity: 0;
+    }
+  }
+
   /* ---------- Toasts ---------- */
 
   .fl-toaster {
@@ -1429,6 +1886,10 @@
     .fl-spinner,
     .fl-skeleton,
     .fl-dialog[open],
+    .fl-sheet[open],
+    .fl-menu__content,
+    .fl-combobox__list,
+    .fl-tooltip,
     .fl-toast {
       animation: none;
     }

@@ -84,24 +84,12 @@ export function Skeleton({ lines = 3 }: SkeletonProps) {
   );
 }
 
-/* ---------- Dialog ---------- */
+/* ---------- Dialog & Sheet ---------- */
 
-export interface DialogProps {
-  open: boolean;
-  /** Called on Escape, backdrop click, or when a `close` action runs. */
-  onClose: () => void;
-  title: ComponentChildren;
-  /** Buttons at the bottom, e.g. Cancel + a primary action. */
-  actions?: ComponentChildren;
-  children?: ComponentChildren;
-}
-
-/** A centered modal. Control it with `open` and `onClose`. */
-export function Dialog({ open, onClose, title, actions, children }: DialogProps) {
+function useModalDialog(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDialogElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const startedInside = useRef(false);
-  const titleId = useId();
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
@@ -122,27 +110,42 @@ export function Dialog({ open, onClose, title, actions, children }: DialogProps)
     },
     [],
   );
+  return {
+    ref,
+    onCancel(event: Event) {
+      event.preventDefault();
+      onClose();
+    },
+    onClose(event: Event & { currentTarget: HTMLDialogElement }) {
+      if (open && !event.currentTarget.open) onClose();
+    },
+    onPointerDown(event: Event & { currentTarget: HTMLDialogElement }) {
+      startedInside.current = event.target !== event.currentTarget;
+    },
+    onClick(event: Event & { currentTarget: HTMLDialogElement }) {
+      const inside = startedInside.current;
+      startedInside.current = false;
+      if (!inside && event.target === event.currentTarget) onClose();
+    },
+  };
+}
+
+export interface DialogProps {
+  open: boolean;
+  /** Called on Escape, backdrop click, or when a `close` action runs. */
+  onClose: () => void;
+  title: ComponentChildren;
+  /** Buttons at the bottom, e.g. Cancel + a primary action. */
+  actions?: ComponentChildren;
+  children?: ComponentChildren;
+}
+
+/** A centered modal. Control it with `open` and `onClose`. */
+export function Dialog({ open, onClose, title, actions, children }: DialogProps) {
+  const modal = useModalDialog(open, onClose);
+  const titleId = useId();
   return (
-    <dialog
-      ref={ref}
-      class="fl-dialog"
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-      onClose={(event) => {
-        if (open && !event.currentTarget.open) onClose();
-      }}
-      onPointerDown={(event) => {
-        startedInside.current = event.target !== event.currentTarget;
-      }}
-      onClick={(event) => {
-        const inside = startedInside.current;
-        startedInside.current = false;
-        if (!inside && event.target === event.currentTarget) onClose();
-      }}
-    >
+    <dialog {...modal} class="fl-dialog" aria-labelledby={titleId}>
       {open && (
         <div class="fl-dialog__body">
           <h2 class="fl-heading fl-heading--2" id={titleId}>
@@ -150,6 +153,70 @@ export function Dialog({ open, onClose, title, actions, children }: DialogProps)
           </h2>
           {children}
           {actions && <div class="fl-dialog__actions">{actions}</div>}
+        </div>
+      )}
+    </dialog>
+  );
+}
+
+export type SheetSide = "bottom" | "right" | "left";
+
+export interface SheetProps {
+  open: boolean;
+  /** Called on Escape, backdrop click, or the close button. */
+  onClose: () => void;
+  title: ComponentChildren;
+  /** Optional subtitle under the title. */
+  description?: ComponentChildren;
+  /** Edge the sheet slides from. Default `"bottom"`. */
+  side?: SheetSide;
+  /** Buttons pinned at the bottom, e.g. Cancel + a primary action. */
+  actions?: ComponentChildren;
+  class?: string;
+  children?: ComponentChildren;
+}
+
+/** A slide-over panel or mobile bottom sheet. Control it with `open` and `onClose`. */
+export function Sheet({
+  open,
+  onClose,
+  title,
+  description,
+  side = "bottom",
+  actions,
+  class: className,
+  children,
+}: SheetProps) {
+  const modal = useModalDialog(open, onClose);
+  const titleId = useId();
+  const descriptionId = description ? `${titleId}-desc` : undefined;
+  return (
+    <dialog
+      {...modal}
+      class={cx("fl-sheet", `fl-sheet--${side}`, className)}
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+    >
+      {open && (
+        <div class="fl-sheet__panel">
+          {side === "bottom" && <div class="fl-sheet__handle" aria-hidden="true" />}
+          <div class="fl-sheet__head">
+            <div class="fl-sheet__intro">
+              <h2 class="fl-heading fl-heading--2" id={titleId}>
+                {title}
+              </h2>
+              {description && (
+                <p class="fl-sheet__description" id={descriptionId}>
+                  {description}
+                </p>
+              )}
+            </div>
+            <button type="button" class="fl-sheet__close" aria-label="Close" onClick={onClose}>
+              ✕
+            </button>
+          </div>
+          <div class="fl-sheet__content">{children}</div>
+          {actions && <div class="fl-sheet__actions">{actions}</div>}
         </div>
       )}
     </dialog>

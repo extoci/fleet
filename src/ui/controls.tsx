@@ -191,7 +191,7 @@ export function Field({
   );
 }
 
-function useFieldProps(
+export function useFieldProps(
   id: string | undefined,
   invalid: boolean | undefined,
   describedBy: string | undefined,

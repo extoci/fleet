@@ -87,29 +87,38 @@ browserTest(
       import {
         AppShell,
         Button,
+        Combobox,
         DataTable,
         Dialog,
         Field,
         List,
+        Menu,
         MutationButton,
         MutationForm,
         Page,
         QueryView,
         Select,
+        Sheet,
         Tabs,
+        Tooltip,
         toast,
       } from "fleet/ui";
 
       function App() {
         const [dialogOpen, setDialogOpen] = useState(false);
+        const [sheetOpen, setSheetOpen] = useState(false);
         const [mountDialog, setMountDialog] = useState(true);
         const [selected, setSelected] = useState("");
+        const [menuPicked, setMenuPicked] = useState("");
+        const [comboValue, setComboValue] = useState("");
         const [savedPayloads, setSavedPayloads] = useState<unknown[]>([]);
         const [targetId, setTargetId] = useState("a");
         return (
           <AppShell title="Suite" gate={false}>
             <Page title="UI Test">
               <div id="selected">{selected}</div>
+              <div id="menu-picked">{menuPicked}</div>
+              <div id="combo-value">{comboValue}</div>
               <pre id="payloads">{JSON.stringify(savedPayloads)}</pre>
 
               <MutationForm
@@ -207,6 +216,47 @@ browserTest(
                   <p>Modal body text</p>
                 </Dialog>
               )}
+
+              <Button onClick={() => setSheetOpen(true)}>Open sheet</Button>
+              <Sheet
+                open={sheetOpen}
+                onClose={() => setSheetOpen(false)}
+                title="Sheet title"
+                description="Sheet description"
+                actions={<Button onClick={() => setSheetOpen(false)}>Done</Button>}
+              >
+                <p>Sheet body text</p>
+              </Sheet>
+
+              <Menu
+                label="Row actions"
+                items={[
+                  { label: "Rename", onSelect: () => setMenuPicked("rename") },
+                  { label: "Disabled item", disabled: true, onSelect: () => setMenuPicked("disabled") },
+                  { type: "separator" },
+                  { label: "Archive", onSelect: () => setMenuPicked("archive") },
+                  { label: "Delete", tone: "danger", onSelect: () => setMenuPicked("delete") },
+                ]}
+              />
+
+              <Field label="Fruit">
+                <Combobox
+                  value={comboValue}
+                  onValue={setComboValue}
+                  clearable
+                  placeholder="Search fruit…"
+                  options={[
+                    { value: "apple", label: "Apple", description: "Crisp" },
+                    { value: "apricot", label: "Apricot", disabled: true },
+                    { value: "banana", label: "Banana", description: "Yellow" },
+                    { value: "cherry", label: "Cherry", description: "Tart" },
+                  ]}
+                />
+              </Field>
+
+              <Tooltip content="Syncs across your tailnet" delay={0}>
+                <Button>Sync info</Button>
+              </Tooltip>
 
               <Button
                 onClick={() => {
@@ -457,6 +507,78 @@ browserTest(
       .getByRole("button", { name: "Dismiss" })
       .click();
     assert.equal(await page.locator(".fl-toast").count(), 3);
+
+    // 10. Sheet: drag from inside does NOT close; close button & Escape close and return focus
+    const openSheetBtn = page.getByRole("button", { name: "Open sheet" });
+    await openSheetBtn.focus();
+    await openSheetBtn.click();
+    const sheet = page.locator("dialog.fl-sheet");
+    await page.getByText("Sheet body text").waitFor();
+    const sheetBox = (await page.locator(".fl-sheet__panel").boundingBox())!;
+    await page.mouse.move(sheetBox.x + 20, sheetBox.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(5, 5);
+    await page.mouse.up();
+    assert.equal(await sheet.evaluate((el: HTMLDialogElement) => el.open), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await sheet.evaluate((el: HTMLDialogElement) => el.open), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Open sheet");
+
+    // 11. Menu: keyboard open, arrow navigation skips disabled, typeahead, select, focus return
+    const menuTrigger = page.getByRole("button", { name: /Row actions/ });
+    await menuTrigger.focus();
+    await page.keyboard.press("ArrowDown");
+    await page.getByRole("menu").waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Rename");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Archive");
+    await page.keyboard.press("d");
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Delete");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator("#menu-picked").textContent(), "delete");
+    assert.equal(await page.getByRole("menu").count(), 0);
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute("aria-haspopup")),
+      "menu",
+    );
+
+    // 12. Combobox: Field label association, filtering skips disabled, Enter selects, clearable works
+    const combo = page.getByRole("combobox", { name: "Fruit" });
+    await combo.click();
+    const listbox = page.getByRole("listbox");
+    await listbox.waitFor();
+    await combo.fill("ban");
+    assert.equal(await listbox.getByRole("option").count(), 1);
+    await combo.press("Enter");
+    assert.equal(await page.locator("#combo-value").textContent(), "banana");
+    assert.equal(await combo.inputValue(), "Banana");
+    await page.getByRole("button", { name: "Clear selection" }).click();
+    assert.equal(await page.locator("#combo-value").textContent(), "");
+    assert.equal(await combo.inputValue(), "");
+    await combo.fill("zzzz");
+    await page.getByText("No matches.").waitFor();
+    await combo.press("Escape");
+    assert.equal(await page.getByRole("listbox").count(), 0);
+
+    // 13. Tooltip: shows on hover and keyboard focus, persists across pointer leave while focused, dismisses on Escape
+    const tipBtn = page.getByRole("button", { name: "Sync info" });
+    await tipBtn.hover();
+    const tooltip = page.getByRole("tooltip", { name: "Syncs across your tailnet" });
+    await tooltip.waitFor();
+    const tipId = await tooltip.getAttribute("id");
+    assert.ok(tipId);
+    assert.equal(await tipBtn.getAttribute("aria-describedby"), tipId);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getByRole("tooltip").count(), 0);
+    await page.mouse.move(5, 5);
+    await tipBtn.focus();
+    await tooltip.waitFor();
+    await tipBtn.hover();
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(150);
+    assert.equal(await tooltip.isVisible(), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getByRole("tooltip").count(), 0);
 
     assert.deepEqual(errors, []);
   },

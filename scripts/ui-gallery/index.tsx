@@ -8,6 +8,7 @@ import {
   ButtonLink,
   Card,
   Checkbox,
+  Combobox,
   DataTable,
   Dialog,
   Divider,
@@ -18,6 +19,7 @@ import {
   Input,
   List,
   Loading,
+  Menu,
   MutationButton,
   MutationForm,
   Notice,
@@ -26,6 +28,7 @@ import {
   Row,
   Section,
   Select,
+  Sheet,
   Skeleton,
   Spacer,
   Spinner,
@@ -35,6 +38,7 @@ import {
   Tabs,
   Text,
   Textarea,
+  Tooltip,
   toast,
 } from "fleet/ui";
 
@@ -284,6 +288,8 @@ function LatencyControl() {
 
 function ComponentsPage() {
   const [dialog, setDialog] = useState(false);
+  const [sheet, setSheet] = useState<false | "bottom" | "right">(false);
+  const [assignee, setAssignee] = useState("ada");
   const [name, setName] = useState("");
   const [loading, setLoading] = useState(false);
   return (
@@ -349,6 +355,20 @@ function ComponentsPage() {
           </Grid>
           <Field label="Bio" optional>
             <Textarea placeholder="A sentence or two" rows={3} />
+          </Field>
+          <Field label="Assignee" hint="Type to filter options.">
+            <Combobox
+              value={assignee}
+              onValue={setAssignee}
+              clearable
+              placeholder="Search people…"
+              options={[
+                { value: "ada", label: "Ada Lovelace", description: "Algorithms" },
+                { value: "grace", label: "Grace Hopper", description: "Compilers" },
+                { value: "linus", label: "Linus Torvalds", description: "Kernel" },
+                { value: "archived", label: "Archived user", disabled: true },
+              ]}
+            />
           </Field>
           <Row gap="lg">
             <Checkbox label="Email me updates" defaultChecked />
@@ -435,10 +455,29 @@ function ComponentsPage() {
         <LatencyControl />
       </Section>
 
-      <Section title="Dialog, toasts, tabs">
+      <Section title="Overlays, menus & tabs">
         <Card>
           <Row gap="sm">
             <Button onClick={() => setDialog(true)}>Open dialog</Button>
+            <Button onClick={() => setSheet("bottom")}>Bottom sheet</Button>
+            <Button onClick={() => setSheet("right")}>Side sheet</Button>
+            <Menu
+              label="Actions"
+              items={[
+                { label: "Duplicate", shortcut: "⌘D", onSelect: () => toast("Duplicated.") },
+                { label: "Archive", onSelect: () => toast("Archived.") },
+                { label: "Share (disabled)", disabled: true, onSelect: () => {} },
+                { type: "separator" },
+                {
+                  label: "Delete",
+                  tone: "danger",
+                  onSelect: () => toast("Deleted.", { tone: "danger" }),
+                },
+              ]}
+            />
+            <Tooltip content="Runs a background sync across your tailnet">
+              <Button variant="ghost">Hover or focus me</Button>
+            </Tooltip>
             <Button onClick={() => toast("Copied to clipboard.")}>Toast</Button>
             <Button onClick={() => toast("Saved.", { tone: "success" })}>Success toast</Button>
             <Button onClick={() => toast("Could not reach the server.", { tone: "danger" })}>
@@ -486,6 +525,20 @@ function ComponentsPage() {
         >
           <Text tone="muted">This removes the recipe from every device.</Text>
         </Dialog>
+        <Sheet
+          open={sheet !== false}
+          side={sheet || "bottom"}
+          onClose={() => setSheet(false)}
+          title={sheet === "right" ? "Task details" : "Quick actions"}
+          description="Slides up on mobile or from the side on desktop."
+          actions={
+            <Button variant="primary" onClick={() => setSheet(false)}>
+              Done
+            </Button>
+          }
+        >
+          <Text tone="muted">Escape, the close button, or tapping the backdrop dismisses it.</Text>
+        </Sheet>
       </Section>
 
       <Section title="Typography & layout">
