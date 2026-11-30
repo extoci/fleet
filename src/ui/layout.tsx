@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import wordmarkSvg from "../../templates/public/fleet/wordmark.svg" with { type: "text" };
+import { Dither } from "./dither.tsx";
 import { Toaster } from "./feedback.tsx";
 import { cx, type Gap, gapStyle } from "./shared.ts";
 
@@ -109,7 +110,7 @@ export function Page({
   return (
     <div class={cx("fl-page", className)}>
       <div class="fl-page__head">
-        {dither && <div class="fl-dither" aria-hidden="true" />}
+        {dither && <Dither class="fl-dither" direction="left" cell={3} opacity={0.45} />}
         <div class="fl-page__intro">
           <h1 class="fl-heading fl-heading--1">{title}</h1>
           {description && <p class="fl-page__description">{description}</p>}
@@ -330,13 +331,16 @@ export interface StatProps {
   label: ComponentChildren;
   value: ComponentChildren;
   hint?: ComponentChildren;
+  /** Subtle purple Bayer dither along the bottom edge. Default true. */
+  dither?: boolean;
   class?: string;
 }
 
 /** A labeled number. Put several in a Grid. */
-export function Stat({ label, value, hint, class: className }: StatProps) {
+export function Stat({ label, value, hint, dither = true, class: className }: StatProps) {
   return (
     <div class={cx("fl-stat", className)}>
+      {dither && <Dither class="fl-stat__dither" direction="up" cell={3} opacity={0.22} />}
       <span class="fl-stat__label">{label}</span>
       <span class="fl-stat__value">{value}</span>
       {hint && <span class="fl-stat__hint">{hint}</span>}
