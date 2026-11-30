@@ -5,6 +5,7 @@ import type {
   TargetedMouseEvent,
 } from "preact";
 import { useContext, useId, useLayoutEffect, useRef } from "preact/hooks";
+import { Dither } from "./dither.tsx";
 import { cx, FieldContext } from "./shared.ts";
 
 /* ---------- Button ---------- */
@@ -18,6 +19,8 @@ interface ButtonBaseProps {
   size?: ButtonSize;
   /** Stretch to the container width. */
   full?: boolean;
+  /** Bayer 8x8 dither texture on the button surface. Default true except `ghost`. */
+  dither?: boolean;
   class?: string;
   children?: ComponentChildren;
   title?: string;
@@ -42,6 +45,7 @@ export function Button({
   variant = "secondary",
   size = "md",
   full,
+  dither,
   loading,
   disabled,
   type = "button",
@@ -50,6 +54,7 @@ export function Button({
   onClick,
   ...rest
 }: ButtonProps) {
+  const showDither = dither ?? variant !== "ghost";
   return (
     <button
       {...rest}
@@ -72,6 +77,15 @@ export function Button({
         onClick?.(event);
       }}
     >
+      {showDither && (
+        <Dither
+          class="fl-btn__dither"
+          direction="up"
+          tone={variant === "danger" ? "danger" : "brand"}
+          cell={3}
+          opacity={1}
+        />
+      )}
       {loading && <Spinner />}
       <span class="fl-btn__label">{children}</span>
     </button>
@@ -91,10 +105,12 @@ export function ButtonLink({
   variant = "secondary",
   size = "md",
   full,
+  dither,
   class: className,
   children,
   ...rest
 }: ButtonLinkProps) {
+  const showDither = dither ?? variant !== "ghost";
   return (
     <a
       {...rest}
@@ -109,6 +125,15 @@ export function ButtonLink({
         className,
       )}
     >
+      {showDither && (
+        <Dither
+          class="fl-btn__dither"
+          direction="up"
+          tone={variant === "danger" ? "danger" : "brand"}
+          cell={3}
+          opacity={1}
+        />
+      )}
       <span class="fl-btn__label">{children}</span>
     </a>
   );

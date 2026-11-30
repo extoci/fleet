@@ -593,17 +593,23 @@ browserTest(
       const statCanvas = document.querySelector<HTMLCanvasElement>(
         ".fl-stat canvas.fl-dither-canvas",
       );
+      const btnCanvas = document.querySelector<HTMLCanvasElement>(
+        ".fl-btn--primary canvas.fl-dither-canvas",
+      );
       const h2 = document.querySelector(".fl-heading--2");
       return {
         pageW: pageCanvas?.width ?? 0,
         pageH: pageCanvas?.height ?? 0,
         statW: statCanvas?.width ?? 0,
         statH: statCanvas?.height ?? 0,
+        btnW: btnCanvas?.width ?? 0,
+        btnH: btnCanvas?.height ?? 0,
         h2Font: h2 ? getComputedStyle(h2).fontFamily : "",
       };
     });
     assert.ok(ditherCheck.pageW >= 4 && ditherCheck.pageH >= 4);
     assert.ok(ditherCheck.statW >= 4 && ditherCheck.statH >= 4);
+    assert.ok(ditherCheck.btnW >= 4 && ditherCheck.btnH >= 4);
     assert.match(ditherCheck.h2Font, /Fleet Geist Pixel Square/);
 
     assert.deepEqual(errors, []);
