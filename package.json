@@ -14,7 +14,8 @@
     "lint:fix": "bun scripts/lint.ts --fix",
     "format": "bun fmt --no-script",
     "format:check": "bun fmt --no-script --check",
-    "check": "bun run typecheck && bun run format:check"
+    "check": "bun run typecheck && bun run format:check",
+    "ui:gallery": "bun scripts/ui-gallery/server.ts"
   },
   "files": [
     "src",

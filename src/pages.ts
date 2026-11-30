@@ -5,6 +5,8 @@ export const escape = (value: unknown): string =>
   );
 
 export const FONT_ROUTE = "/__fleet/assets/geist-pixel-square.woff2";
+/** Geist body font, served on every app origin for the optional fleet/ui kit. */
+export const BODY_FONT_ROUTE = "/__fleet/assets/geist.woff2";
 
 export interface GateAppView {
   name: string;

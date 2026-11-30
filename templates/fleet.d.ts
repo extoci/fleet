@@ -1,3 +1,4 @@
+// fleet check resolves fleet/ui and its types from the installed Fleet package.
 interface FleetDb {
   get<T = unknown>(key: string): T | null;
   set<T>(key: string, value: T): T;

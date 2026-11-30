@@ -241,6 +241,51 @@ if (useState !== preactUseState || reactRender !== compatRender)
     assert.match(log, /Client error: Browser rejection/);
     errors.length = 0;
 
+    write(
+      client,
+      `
+      import { render } from "preact";
+      import { AppShell, List, MutationForm, Page, QueryView } from "fleet/ui";
+      render(
+        <AppShell title="Notes">
+          <Page title="Notes with Fleet UI">
+            <MutationForm mutation="addNote" fields={{ text: { label: "New note" } }} submitLabel="Save note" />
+            <QueryView query="notes" empty="No notes yet.">
+              {(notes) => <List items={notes} title={(note) => note.text} />}
+            </QueryView>
+          </Page>
+        </AppShell>,
+        document.getElementById("app"),
+      );
+      `,
+    );
+    await page.getByRole("heading", { name: "Notes with Fleet UI" }).waitFor();
+    await page.getByText("My phone can use this app.", { exact: true }).waitFor();
+    await page.waitForFunction(() =>
+      ["Fleet Geist", "Fleet Geist Pixel Square"].every((family) =>
+        [...document.fonts].some(
+          (font) => font.family.replaceAll('"', "") === family && font.status === "loaded",
+        ),
+      ),
+    );
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+    );
+
+    const save = page.getByRole("button", { name: "Save note" });
+    await save.click();
+    assert.equal(await page.getByLabel("New note").getAttribute("aria-invalid"), "true");
+    await page.getByLabel("New note").fill("Saved with Fleet UI");
+    const [saved] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/__fleet/api/mutations/addNote")),
+      save.click(),
+    ]);
+    assert.equal(saved.status(), 200);
+    assert.equal((await saved.json()).value.text, "Saved with Fleet UI");
+    await page.getByText("Saved with Fleet UI", { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+
     await page.addInitScript(() => {
       const win = window as unknown as {
         requests: Array<{ route: string; keepalive?: boolean }>;

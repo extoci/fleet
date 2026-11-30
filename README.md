@@ -126,4 +126,6 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
+Run `bun run ui:gallery` to try the Fleet UI kit. Open the loopback URL printed in the terminal. The gallery has a component catalog and a task app with in-memory data.
+
 Release packaging and installer publishing are documented in [`docs/releasing.md`](docs/releasing.md).
