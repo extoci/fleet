@@ -111,10 +111,10 @@
 
   /* ---------- Base ---------- */
 
-  @supports (color: light-dark(black, white)) {
+  @supports (color: color-mix(in srgb, black, white)) {
     :root {
-      --fl-content-muted: light-dark(#595959, #a0a0a0);
-      --fl-content-danger: light-dark(#b91c1c, #f87171);
+      --fl-content-muted: color-mix(in srgb, currentColor 78%, Canvas);
+      --fl-content-danger: color-mix(in srgb, currentColor 55%, #d13c48);
     }
   }
 
