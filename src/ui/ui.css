@@ -231,7 +231,11 @@
   }
 
   .fl-heading--2 {
-    font-size: 20px;
+    font-family: var(--fl-font-display);
+    font-weight: 400;
+    font-size: 24px;
+    line-height: 1.18;
+    letter-spacing: -0.01em;
   }
 
   .fl-heading--3 {
@@ -487,16 +491,22 @@
     color: var(--fl-content-muted, inherit);
   }
 
-  .fl-dither {
+  .fl-dither-canvas {
     position: absolute;
     z-index: -1;
-    inset: -16px 0 -16px 58%;
-    background:
-      radial-gradient(circle at 1px 1px, var(--fl-dither-a) 1px, transparent 1px) 0 0 / 8px 8px,
-      radial-gradient(circle at 1px 1px, var(--fl-dither-b) 1px, transparent 1px) 4px 4px / 8px 8px;
-    mask-image: radial-gradient(ellipse 50% 60% at 56% 50%, #000 8%, transparent 100%);
-    opacity: 0.4;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
     pointer-events: none;
+  }
+
+  .fl-dither {
+    inset: -24px 0 -24px auto;
+    width: 56%;
+    height: calc(100% + 48px);
+    mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, #000 8%, transparent 100%);
   }
 
   .fl-section {
@@ -555,6 +565,8 @@
 
   .fl-btn {
     position: relative;
+    isolation: isolate;
+    overflow: hidden;
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;
@@ -597,8 +609,21 @@
     color: var(--fl-primary-fg);
   }
 
+  .fl-btn--primary.fl-btn--dither {
+    border-color: transparent;
+    background: #140b24;
+    color: #ffffff;
+  }
+
   .fl-btn--primary:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
     background: var(--fl-primary-hover);
+  }
+
+  .fl-btn--primary.fl-btn--dither:is(:hover, :focus-visible):not(
+      :disabled,
+      [aria-disabled="true"]
+    ) {
+    background: #1a0e30;
   }
 
   .fl-btn--secondary {
@@ -607,9 +632,23 @@
     color: var(--fl-fg);
   }
 
+  .fl-btn--secondary.fl-btn--dither {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--fl-bg) 88%, transparent);
+    color: var(--fl-fg);
+  }
+
   .fl-btn--secondary:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
     border-color: var(--fl-input-border);
     background: var(--fl-surface-hover);
+  }
+
+  .fl-btn--secondary.fl-btn--dither:is(:hover, :focus-visible):not(
+      :disabled,
+      [aria-disabled="true"]
+    ) {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--fl-bg) 80%, transparent);
   }
 
   .fl-btn--ghost {
@@ -628,8 +667,18 @@
     color: var(--fl-danger);
   }
 
+  .fl-btn--danger.fl-btn--dither {
+    border-color: transparent;
+    background: #240c0e;
+    color: #ffffff;
+  }
+
   .fl-btn--danger:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
     border-color: var(--fl-danger);
+  }
+
+  .fl-btn--danger.fl-btn--dither:is(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
+    border-color: transparent;
   }
 
   .fl-btn.fl-btn--confirm {
@@ -655,7 +704,7 @@
   }
 
   .fl-btn:is(.fl-btn--secondary, .fl-btn--ghost, .fl-btn--danger):disabled {
-    opacity: 0.55;
+    opacity: 0.45;
   }
 
   .fl-btn[aria-busy="true"] {
@@ -666,8 +715,36 @@
     opacity: 0;
   }
 
+  .fl-btn__label {
+    position: relative;
+    z-index: 1;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  }
+
+  .fl-btn--ghost > .fl-btn__label,
+  .fl-btn--secondary > .fl-btn__label,
+  .fl-btn:disabled > .fl-btn__label {
+    text-shadow: none;
+  }
+
+  .fl-btn__dither,
+  .fl-btn__bloom {
+    inset: 0;
+    z-index: 0;
+  }
+
+  .fl-btn__bloom {
+    image-rendering: auto;
+  }
+
+  .fl-btn:is(:disabled, [aria-disabled="true"], .fl-btn--confirm)
+    > :is(.fl-btn__dither, .fl-btn__bloom) {
+    visibility: hidden;
+  }
+
   .fl-btn[aria-busy="true"] > .fl-spinner {
     position: absolute;
+    z-index: 1;
   }
 
   /* ---------- Spinner ---------- */
@@ -968,6 +1045,9 @@
   /* ---------- Stat ---------- */
 
   .fl-stat {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -977,6 +1057,11 @@
     border-radius: var(--fl-radius-lg);
     background: var(--fl-surface);
     color: var(--fl-fg);
+  }
+
+  .fl-stat__dither {
+    inset: auto 0 0 0;
+    height: 52%;
   }
 
   .fl-stat__label {
@@ -1012,15 +1097,16 @@
     overflow: hidden;
   }
 
-  .fl-empty .fl-dither {
+  .fl-empty__dither {
     inset: 0;
-    opacity: 0.18;
-    mask-image: radial-gradient(ellipse at 50% 0%, #000, transparent 65%);
   }
 
   .fl-empty__title {
     margin: 0;
-    font-weight: 600;
+    font-family: var(--fl-font-display);
+    font-weight: 400;
+    font-size: 22px;
+    line-height: 1.2;
   }
 
   .fl-empty__body {

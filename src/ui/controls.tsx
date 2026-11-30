@@ -5,6 +5,12 @@ import type {
   TargetedMouseEvent,
 } from "preact";
 import { useContext, useId, useLayoutEffect, useRef } from "preact/hooks";
+import {
+  type DitherBloom,
+  DitherButtonSurface,
+  type DitherFill,
+  type DitherTone,
+} from "./dither.tsx";
 import { cx, FieldContext } from "./shared.ts";
 
 /* ---------- Button ---------- */
@@ -18,10 +24,22 @@ interface ButtonBaseProps {
   size?: ButtonSize;
   /** Stretch to the container width. */
   full?: boolean;
+  /** Dither-kit ordered-dither fill. Default true except `ghost`. */
+  dither?: boolean;
+  /** Dither fill texture (`gradient`, `dotted`, `hatched`, `solid`). Default `gradient`. */
+  ditherPattern?: DitherFill;
+  /** Glow preset on the dither fill (`off`, `low`, `high`, `aura`). Default `off`. */
+  bloom?: DitherBloom;
   class?: string;
   children?: ComponentChildren;
   title?: string;
   "aria-label"?: string;
+}
+
+function buttonDitherTone(variant: ButtonVariant): DitherTone {
+  if (variant === "primary") return "brand";
+  if (variant === "danger") return "danger";
+  return "neutral";
 }
 
 export interface ButtonProps extends ButtonBaseProps {
@@ -42,6 +60,9 @@ export function Button({
   variant = "secondary",
   size = "md",
   full,
+  dither,
+  ditherPattern = "gradient",
+  bloom,
   loading,
   disabled,
   type = "button",
@@ -50,6 +71,7 @@ export function Button({
   onClick,
   ...rest
 }: ButtonProps) {
+  const showDither = dither ?? variant !== "ghost";
   return (
     <button
       {...rest}
@@ -57,6 +79,7 @@ export function Button({
       class={cx(
         "fl-btn",
         `fl-btn--${variant}`,
+        showDither && "fl-btn--dither",
         size === "sm" && "fl-btn--sm",
         full && "fl-btn--full",
         className,
@@ -72,6 +95,14 @@ export function Button({
         onClick?.(event);
       }}
     >
+      {showDither && (
+        <DitherButtonSurface
+          tone={buttonDitherTone(variant)}
+          pattern={ditherPattern}
+          bloom={bloom ?? "off"}
+          disabled={disabled || loading}
+        />
+      )}
       {loading && <Spinner />}
       <span class="fl-btn__label">{children}</span>
     </button>
@@ -91,10 +122,14 @@ export function ButtonLink({
   variant = "secondary",
   size = "md",
   full,
+  dither,
+  ditherPattern = "gradient",
+  bloom,
   class: className,
   children,
   ...rest
 }: ButtonLinkProps) {
+  const showDither = dither ?? variant !== "ghost";
   return (
     <a
       {...rest}
@@ -104,11 +139,19 @@ export function ButtonLink({
       class={cx(
         "fl-btn",
         `fl-btn--${variant}`,
+        showDither && "fl-btn--dither",
         size === "sm" && "fl-btn--sm",
         full && "fl-btn--full",
         className,
       )}
     >
+      {showDither && (
+        <DitherButtonSurface
+          tone={buttonDitherTone(variant)}
+          pattern={ditherPattern}
+          bloom={bloom ?? "off"}
+        />
+      )}
       <span class="fl-btn__label">{children}</span>
     </a>
   );

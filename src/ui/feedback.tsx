@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Spinner } from "./controls.tsx";
+import { Dither } from "./dither.tsx";
 import { cx } from "./shared.ts";
 
 /* ---------- Notice ---------- */
@@ -39,7 +40,7 @@ export interface EmptyStateProps {
 export function EmptyState({ title, children, action, class: className }: EmptyStateProps) {
   return (
     <div class={cx("fl-empty", className)}>
-      <div class="fl-dither" aria-hidden="true" />
+      <Dither class="fl-empty__dither" direction="radial" cell={3} opacity={0.34} />
       <p class="fl-empty__title">{title}</p>
       {children && <p class="fl-empty__body">{children}</p>}
       {action && <div class="fl-empty__action">{action}</div>}
