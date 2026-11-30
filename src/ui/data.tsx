@@ -1,5 +1,5 @@
-import type { ComponentChildren } from "preact";
-import { useEffect, useId, useRef, useState } from "preact/hooks";
+import type { ComponentChildren, TargetedSubmitEvent } from "preact";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useMutation, useQuery } from "../client.ts";
 import {
   Button,
@@ -328,6 +328,11 @@ export function MutationForm<Result = unknown>({
   const [saving, setSaving] = useState(false);
   const formId = useId();
   const pending = useRef(false);
+  const invalidControl = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    invalidControl.current?.focus();
+    invalidControl.current = null;
+  }, [errors]);
   const entries = Object.entries(fields).map(
     ([name, spec]) => [name, normalizeField(spec)] as const,
   );
@@ -343,20 +348,27 @@ export function MutationForm<Result = unknown>({
     }
   };
 
-  async function submit(event: import("preact").TargetedSubmitEvent<HTMLFormElement>) {
+  async function submit(event: TargetedSubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending.current) return;
     const form = event.currentTarget;
+    // A control with the name "elements" shadows the property on the form.
+    const controls: HTMLFormControlsCollection = Object.getOwnPropertyDescriptor(
+      HTMLFormElement.prototype,
+      "elements",
+    )!.get!.call(form);
     const nextErrors: Record<string, string> = Object.create(null);
     const payload: FormValues = Object.create(null);
+    let firstInvalid: HTMLElement | null = null;
     for (const [name] of entries) {
-      const element = form.elements.namedItem(name);
+      const element = controls.namedItem(name);
       if (
         element instanceof HTMLInputElement ||
         element instanceof HTMLTextAreaElement ||
         element instanceof HTMLSelectElement
       ) {
         if (!element.checkValidity()) {
+          firstInvalid ??= element;
           nextErrors[name] = element.validity.valueMissing
             ? "Required."
             : element.validationMessage;
@@ -370,12 +382,9 @@ export function MutationForm<Result = unknown>({
         }
       }
     }
+    invalidControl.current = firstInvalid;
     setErrors(nextErrors);
-    const firstInvalid = Object.keys(nextErrors)[0];
-    if (firstInvalid) {
-      (form.elements.namedItem(firstInvalid) as HTMLElement | null)?.focus();
-      return;
-    }
+    if (firstInvalid) return;
     pending.current = true;
     setSaving(true);
     setFailure("");
@@ -459,7 +468,8 @@ export function MutationForm<Result = unknown>({
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                     event.preventDefault();
-                    event.currentTarget.form?.requestSubmit();
+                    const form = event.currentTarget.form;
+                    if (form && !event.repeat) HTMLFormElement.prototype.requestSubmit.call(form);
                   }
                 }}
               />
@@ -536,7 +546,7 @@ export function MutationButton<Result = unknown>({
   successMessage,
   disabled,
   class: className,
-  ...rest
+  "aria-label": label,
 }: MutationButtonProps<Result>) {
   const run = useMutation<Result, unknown>(mutation, { invalidate });
   const [busy, setBusy] = useState(false);
@@ -573,7 +583,7 @@ export function MutationButton<Result = unknown>({
 
   return (
     <Button
-      {...rest}
+      aria-label={armed ? undefined : label}
       variant={variant}
       size={size}
       class={cx(armed && "fl-btn--confirm", className)}
@@ -581,6 +591,9 @@ export function MutationButton<Result = unknown>({
       disabled={disabled}
       onClick={click}
       onBlur={() => setArmed(false)}
+      onKeyDown={(event) => {
+        if (confirm && event.key === "Enter" && event.repeat) event.preventDefault();
+      }}
     >
       {armed ? (typeof confirm === "string" ? confirm : "Confirm?") : children}
     </Button>

@@ -31,6 +31,7 @@ export interface ButtonProps extends ButtonBaseProps {
   loading?: boolean;
   onClick?: (event: TargetedMouseEvent<HTMLButtonElement>) => void;
   onBlur?: (event: TargetedFocusEvent<HTMLButtonElement>) => void;
+  onKeyDown?: (event: TargetedKeyboardEvent<HTMLButtonElement>) => void;
   form?: string;
   name?: string;
   value?: string;

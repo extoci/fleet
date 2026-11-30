@@ -474,6 +474,7 @@
     border: 1px solid var(--fl-border);
     border-radius: var(--fl-radius-lg);
     background: var(--fl-surface);
+    color: var(--fl-fg);
   }
 
   .fl-card--flush {
@@ -846,7 +847,12 @@
     border-left-width: 3px;
     border-radius: var(--fl-radius);
     background: var(--fl-surface);
+    color: var(--fl-fg);
     overflow-wrap: anywhere;
+  }
+
+  .fl-notice:is(.fl-notice--success, .fl-notice--warning, .fl-notice--danger) {
+    background-image: linear-gradient(var(--fl-notice-tint), var(--fl-notice-tint));
   }
 
   .fl-notice > strong {
@@ -858,21 +864,21 @@
   }
 
   .fl-notice--success {
+    --fl-notice-tint: var(--fl-success-soft);
     border-color: color-mix(in srgb, var(--fl-success) 35%, transparent);
     border-left-color: var(--fl-success);
-    background: var(--fl-success-soft);
   }
 
   .fl-notice--warning {
+    --fl-notice-tint: var(--fl-warning-soft);
     border-color: color-mix(in srgb, var(--fl-warning) 35%, transparent);
     border-left-color: var(--fl-warning);
-    background: var(--fl-warning-soft);
   }
 
   .fl-notice--danger {
+    --fl-notice-tint: var(--fl-danger-soft);
     border-color: color-mix(in srgb, var(--fl-danger) 35%, transparent);
     border-left-color: var(--fl-danger);
-    background: var(--fl-danger-soft);
   }
 
   .fl-notice--danger > strong {
@@ -890,6 +896,7 @@
     border: 1px solid var(--fl-border);
     border-radius: var(--fl-radius-lg);
     background: var(--fl-surface);
+    color: var(--fl-fg);
   }
 
   .fl-stat__label {
@@ -1089,6 +1096,7 @@
     border: 1px solid var(--fl-border);
     border-radius: var(--fl-radius-lg);
     background: var(--fl-surface);
+    color: var(--fl-fg);
   }
 
   .fl-table {

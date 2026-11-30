@@ -246,13 +246,18 @@ if (useState !== preactUseState || reactRender !== compatRender)
       `
       import { render } from "preact";
       import { useState } from "preact/hooks";
-      import { AppShell, Button, Field, List, MutationForm, Page, QueryView, Select } from "fleet/ui";
+      import { AppShell, Button, Field, List, MutationButton, MutationForm, Page, QueryView, Select } from "fleet/ui";
       function App() {
         const [query, setQuery] = useState("notes");
         return (
           <AppShell title="Notes">
             <Page title="Notes with Fleet UI">
-              <MutationForm mutation="addNote" fields={{ text: { label: "New note" } }} submitLabel="Save note" />
+              <MutationForm
+                mutation="addNote"
+                fields={{ elements: { label: "New note" } }}
+                transform={({ elements }) => ({ text: elements })}
+                submitLabel="Save note"
+              />
               <form>
                 <Field label="Folder">
                   <Select required options={["Work", "Home"]} placeholder="Choose a folder" />
@@ -261,7 +266,17 @@ if (useState !== preactUseState || reactRender !== compatRender)
               </form>
               <Button onClick={() => setQuery("unavailableNotes")}>Change query</Button>
               <QueryView query={query} empty="No notes yet.">
-                {(notes) => <List items={notes} title={(note) => note.text} />}
+                {(notes) => (
+                  <List
+                    items={notes}
+                    title={(note) => note.text}
+                    actions={(note) => (
+                      <MutationButton mutation="deleteNote" input={{ id: note.id }} confirm>
+                        Delete
+                      </MutationButton>
+                    )}
+                  />
+                )}
               </QueryView>
             </Page>
           </AppShell>
@@ -285,9 +300,23 @@ if (useState !== preactUseState || reactRender !== compatRender)
     );
 
     const save = page.getByRole("button", { name: "Save note" });
+    const noteInput = page.getByLabel("New note");
+    await noteInput.evaluate((element) => {
+      element.addEventListener(
+        "focus",
+        () => {
+          const description = element.getAttribute("aria-describedby");
+          (element as HTMLElement).dataset.errorOnFocus = String(
+            description && document.getElementById(description)?.textContent === "Required.",
+          );
+        },
+        { once: true },
+      );
+    });
     await save.click();
-    assert.equal(await page.getByLabel("New note").getAttribute("aria-invalid"), "true");
-    await page.getByLabel("New note").fill("Saved with Fleet UI");
+    assert.equal(await noteInput.getAttribute("aria-invalid"), "true");
+    assert.equal(await noteInput.getAttribute("data-error-on-focus"), "true");
+    await noteInput.fill("Saved with Fleet UI");
     const [saved] = await Promise.all([
       page.waitForResponse((response) => response.url().endsWith("/__fleet/api/mutations/addNote")),
       save.click(),
@@ -301,6 +330,26 @@ if (useState !== preactUseState || reactRender !== compatRender)
     assert.equal(await folder.inputValue(), "Work");
     await page.getByRole("button", { name: "Reset folder" }).click();
     assert.equal(await folder.inputValue(), "");
+
+    const originalNote = page
+      .getByRole("listitem")
+      .filter({ hasText: "My phone can use this app." });
+    await originalNote.getByRole("button", { name: "Delete" }).focus();
+    await page.keyboard.down("Enter");
+    const confirm = originalNote.getByRole("button", { name: "Confirm?" });
+    await confirm.waitFor();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.equal(await confirm.isVisible(), true);
+    const [deleted] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.url().endsWith("/__fleet/api/mutations/deleteNote"),
+      ),
+      page.keyboard.press("Enter"),
+    ]);
+    assert.equal(deleted.status(), 200);
+    assert.equal((await deleted.json()).value, null);
+    await originalNote.waitFor({ state: "detached" });
 
     await page.getByRole("button", { name: "Change query" }).click();
     await page.getByRole("alert").getByText("Could not load").waitFor();
