@@ -14,6 +14,7 @@ import {
   isJoinCode,
   probeGateway,
   redeemJoinCode,
+  REMOTE_SSH_INVITE_COMMAND,
   requestApprovalJoin,
 } from "../src/join.ts";
 import { caFingerprint, type PeerRecord, Peers } from "../src/peers.ts";
@@ -255,17 +256,36 @@ test("Option B: fleet invite --stdout and fetchInviteViaSsh", async () => {
   assert.equal(invite.ca, ca);
   assert.equal(invite.port, daemon.httpsPort);
 
-  // Verify SSH argument builder rejects option injection and includes option terminator
+  // Verify SSH argument builder rejects option injection and includes option terminator + install PATH
   assert.deepEqual(buildSshInviteArgs("user@gateway-host"), [
     "--",
     "user@gateway-host",
-    "fleet",
-    "invite",
-    "--stdout",
+    REMOTE_SSH_INVITE_COMMAND,
   ]);
   for (const bad of ["-G", "-oProxyCommand=id", "", "host with space"]) {
     assert.throws(() => buildSshInviteArgs(bad), /Invalid SSH target/);
     await assert.rejects(() => fetchInviteViaSsh(bad), /Invalid SSH target/);
+  }
+
+  // On POSIX, verify REMOTE_SSH_INVITE_COMMAND finds ~/.local/bin/fleet under a minimal non-interactive PATH
+  if (process.platform !== "win32") {
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-ssh-home-"));
+    cleanups.push(() => fs.rmSync(fakeHome, { recursive: true, force: true }));
+    const localBin = path.join(fakeHome, ".local", "bin");
+    fs.mkdirSync(localBin, { recursive: true });
+    const shim = path.join(localBin, "fleet");
+    fs.writeFileSync(
+      shim,
+      `#!/bin/sh\nexec "${process.execPath}" "${cli}" --home "${gatewayHome}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const { stdout: shimOut } = await exec("/bin/sh", ["-c", REMOTE_SSH_INVITE_COMMAND], {
+      env: { HOME: fakeHome, PATH: "/usr/bin:/bin" },
+      timeout: 10_000,
+    });
+    const parsed = JSON.parse(shimOut) as { version: number; ca: string };
+    assert.equal(parsed.version, 2);
+    assert.equal(parsed.ca, ca);
   }
 });
 

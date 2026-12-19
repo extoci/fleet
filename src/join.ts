@@ -458,6 +458,9 @@ export async function requestApprovalJoin(
   throw new Error("Timed out waiting for approval on the gateway.");
 }
 
+export const REMOTE_SSH_INVITE_COMMAND =
+  "sh -c 'PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$PATH\" exec fleet invite --stdout'";
+
 export function buildSshInviteArgs(target: string): string[] {
   const trimmed = target.trim();
   const hasControlOrSpace = [...trimmed].some((ch) => {
@@ -467,7 +470,7 @@ export function buildSshInviteArgs(target: string): string[] {
   if (!trimmed || trimmed.startsWith("-") || hasControlOrSpace) {
     throw new Error(`Invalid SSH target "${target}".`);
   }
-  return ["--", trimmed, "fleet", "invite", "--stdout"];
+  return ["--", trimmed, REMOTE_SSH_INVITE_COMMAND];
 }
 
 export async function fetchInviteViaSsh(
