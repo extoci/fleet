@@ -18,27 +18,58 @@ If the other computer already runs a web service, give it a `.fleet` shortcut wi
 - Make sure your tailnet policy allows your gateway to reach the new computer on TCP port **42174** (Fleet does not modify tailnet ACLs).
 - App names must be unique across your entire Fleet.
 
-## 1. Create a one-time invitation on your gateway
+## Join a second computer
+
+`fleet join` automatically finds your gateway over Tailscale (`gate.fleet` DNS first, falling back to online Tailscale peers). Pick whichever authentication flow fits your setup:
+
+### Option A: Approve in Fleet Gate (default)
+
+On the second computer:
 
 ```sh
-fleet invite --output computer-invite.json
+fleet join --install
 ```
 
-This file enrolls **one** computer and expires after 10 minutes. Copy it privately to the other computer (never commit it to Git or share it publicly).
+Fleet prints a short verification code, your gateway's certificate fingerprint, and a `https://gate.fleet/join?code=...` link. Open the link on any signed-in device (or run `fleet approve CODE` on the gateway), verify the code matches, and click **Approve computer**.
 
-## 2. Join and create an app on the second computer
+### Option B: Join over SSH or Tailscale SSH
+
+If you have SSH (or Tailscale SSH) access to your gateway:
 
 ```sh
-fleet setup --join computer-invite.json --install
+fleet join --ssh --install
+```
+
+Pass an explicit target like `fleet join --ssh user@gateway --install` if needed. Fleet runs `fleet invite --stdout` over SSH and pipes the one-time invitation directly into memory without writing a file to disk.
+
+### Option C: Short pairing code
+
+On the gateway:
+
+```sh
+fleet invite
+```
+
+On the second computer, enter the 8-character code shown:
+
+```sh
+fleet join ABCD-EFGH --install
+```
+
+You can also export a file with `fleet invite --output computer-invite.json` and pass it to `fleet join computer-invite.json --install` (or `fleet setup --join computer-invite.json --install`).
+
+During enrollment, the new computer pins your gateway's root certificate, and the gateway pins the new computer's certificate and verifies its private listener on port 42174.
+
+## Create an app on the second computer
+
+```sh
 fleet init another-app
 ```
 
-During enrollment, the new computer pins your gateway's root certificate, and the gateway pins the new computer's certificate and verifies its private listener on port 42174. Delete the temporary `computer-invite.json` copies once enrollment completes.
-
 ## Where to run commands
 
-- **On the gateway**: `fleet open`, `fleet alias`, `fleet gate`, `fleet phone`, and `fleet invite`.
-- **On the app's checkout computer**: `fleet init`, `fleet inspect`, `fleet logs`, `fleet call`, `fleet backup`, and `fleet restore`.
+- **On the gateway**: `fleet open`, `fleet alias`, `fleet gate`, `fleet phone`, `fleet invite`, and `fleet approve`.
+- **On the app's checkout computer**: `fleet join`, `fleet init`, `fleet inspect`, `fleet logs`, `fleet call`, `fleet backup`, and `fleet restore`.
 
 ```sh
 fleet list --json

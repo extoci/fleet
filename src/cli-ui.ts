@@ -329,7 +329,9 @@ const HELP_GROUPS: HelpGroup[] = [
       ["fleet gate reset", "Disconnect all signed-in browsers"],
       ["fleet phone", "Connect an iPhone with a QR code"],
       ["fleet phone off", "Remove Fleet's temporary setup route"],
-      ["fleet invite --output FILE", "Connect another computer with app checkouts"],
+      ["fleet invite", "Create a short join code for another computer"],
+      ["fleet join [CODE]", "Connect this computer to your Fleet gateway"],
+      ["fleet approve CODE", "Approve a pending computer join request"],
       ["fleet peers", "List enrolled computers and their apps"],
       ["fleet peers remove ID", "Remove a retired computer"],
       ["fleet profile --output FILE", "Export the public iPhone profile"],
@@ -684,6 +686,38 @@ export function formatGateCode(code: string, opts: UiOptions = {}): string {
   ].join("\n");
 }
 
+export function formatJoinCode(code: string, fingerprint: string, opts: UiOptions = {}): string {
+  const color = opts.color ?? supportsColor();
+  const s = makeStyle(color);
+  return [
+    brandHeader("computer invite", { color }),
+    "",
+    `  ${s.dim("Join code")}     ${s.pill(code)}`,
+    `  ${s.dim("Run there")}     ${s.violet(`fleet join ${code} --install`)}`,
+    `  ${s.dim("Fingerprint")}   ${s.muted(fingerprint)}`,
+    `  ${s.dim("Expires in")}    ${s.muted("10 minutes")}`,
+  ].join("\n");
+}
+
+export function formatJoinPending(
+  params: { code: string; approveUrl: string; fingerprint: string; gateway: string },
+  opts: UiOptions = {},
+): string {
+  const color = opts.color ?? supportsColor();
+  const s = makeStyle(color);
+  return [
+    brandHeader("approve this computer", { color }),
+    "",
+    `  ${s.dim("Gateway")}       ${s.text(params.gateway)}`,
+    `  ${s.dim("Verify code")}   ${s.pill(params.code)}`,
+    `  ${s.dim("Fingerprint")}   ${s.muted(params.fingerprint)}`,
+    `  ${s.dim("Approve at")}    ${s.violet(params.approveUrl)}`,
+    `  ${s.dim("Or run there")}  ${s.muted(`fleet approve ${params.code}`)}`,
+    "",
+    `  ${s.dim("Waiting for approval…")}`,
+  ].join("\n");
+}
+
 export function formatPeerList(peers: PeerComputerItem[], opts: UiOptions = {}): string {
   const color = opts.color ?? supportsColor();
   const s = makeStyle(color);
@@ -698,7 +732,7 @@ export function formatPeerList(peers: PeerComputerItem[], opts: UiOptions = {}):
   if (!peers.length) {
     lines.push(`  ${s.muted("No other computers enrolled.")}`);
     lines.push(
-      `  ${s.dim("Connect one with")} ${s.violet("fleet invite --output FILE")}${s.dim(".")}`,
+      `  ${s.dim("Connect one by running")} ${s.violet("fleet join --install")} ${s.dim("on it.")}`,
     );
     return lines.join("\n");
   }

@@ -23,6 +23,7 @@ import {
   FONT_ROUTE,
   type GateAppView,
   homePage,
+  joinApprovePage,
   loginPage,
   offlinePage,
   phoneConnectedPage,
@@ -31,7 +32,7 @@ import {
   unavailablePage,
   wakePage,
 } from "./pages.ts";
-import { type PeerAppView, Peers, peerRequest } from "./peers.ts";
+import { caFingerprint, type PeerAppView, Peers, peerRequest } from "./peers.ts";
 import { turnOffPhoneRoute } from "./platform.ts";
 import { type AppSummary, type LocalAppState, Runtime } from "./runtime.ts";
 import { acquire, type FleetConfig, hostname, read, readAliases, secret, write } from "./state.ts";
@@ -526,6 +527,66 @@ export async function start(home: string, options: StartOptions = {}) {
         json(response, 200, await peers.announce(token, message.args));
         return;
       }
+      if (isGate && config!.mode !== "node" && url.pathname === "/__fleet/join/info") {
+        if (request.method !== "GET") {
+          json(response, 405, { error: "Method not allowed." });
+          return;
+        }
+        const ca = authority(home).pem;
+        json(response, 200, {
+          version: 2,
+          address: config!.addresses.find((a) => a.includes(".")),
+          port: httpsPort,
+          ca,
+          fingerprint: caFingerprint(ca),
+        });
+        return;
+      }
+      if (
+        isGate &&
+        config!.mode !== "node" &&
+        request.method === "POST" &&
+        (url.pathname === "/__fleet/join/request" ||
+          url.pathname === "/__fleet/join/poll" ||
+          url.pathname === "/__fleet/join/redeem")
+      ) {
+        if (request.headers.origin) {
+          json(response, 403, { error: "Browser requests are not allowed on this endpoint." });
+          return;
+        }
+        if (url.pathname === "/__fleet/join/request") {
+          const payload = JSON.parse(await body(request, 4096)) as { hostname?: unknown };
+          const pending = peers.requestJoin(payload?.hostname, request.socket.remoteAddress);
+          const ca = authority(home).pem;
+          json(response, 200, {
+            ...pending,
+            address: config!.addresses.find((a) => a.includes(".")),
+            port: httpsPort,
+            ca,
+            fingerprint: caFingerprint(ca),
+            approveUrl: `${originFor("gate")}/join?code=${encodeURIComponent(pending.code)}`,
+          });
+          return;
+        }
+        if (url.pathname === "/__fleet/join/poll") {
+          const payload = JSON.parse(await body(request, 4096)) as { pollToken?: unknown };
+          json(response, 200, peers.pollJoin(payload?.pollToken));
+          return;
+        }
+        const payload = JSON.parse(await body(request, 4096)) as { code?: unknown };
+        const invite = peers.redeemCode(
+          payload?.code,
+          { ...config!, httpsPort },
+          authority(home).pem,
+          request.socket.remoteAddress,
+        );
+        if (!invite) {
+          json(response, 403, { error: "That join code is invalid, expired, or has been used." });
+          return;
+        }
+        json(response, 200, invite);
+        return;
+      }
       if (isGate && url.pathname === "/__fleet/peers/event" && request.method === "POST") {
         const token = request.headers.authorization?.replace(/^Bearer /, "");
         const message = JSON.parse(await body(request)) as {
@@ -600,6 +661,13 @@ export async function start(home: string, options: StartOptions = {}) {
         json(response, 403, { error: "The request origin does not match this app." });
         return;
       }
+      const safeGateNext = (value: string | null): string => {
+        if (!value || !value.startsWith("/join")) return "";
+        if (value === "/join") return "/join";
+        if (/^\/join\?code=[A-Za-z0-9-]{1,16}$/.test(value)) return value;
+        return "";
+      };
+      const gateNext = isGate ? safeGateNext(url.searchParams.get("next")) : "";
       if (isGate && url.pathname === "/__fleet/login") {
         if (request.method === "POST") {
           const form = new URLSearchParams(await body(request, 4096));
@@ -610,14 +678,19 @@ export async function start(home: string, options: StartOptions = {}) {
               loginPage(
                 destination,
                 "That code is invalid, expired, or has been used. Run fleet gate for a new code.",
+                {},
+                gateNext,
               ),
             );
             return;
           }
           const session = gate.session(host, request.headers["user-agent"]);
+          const loginQuery = new URLSearchParams();
+          if (destination) loginQuery.set("app", destination);
+          if (gateNext) loginQuery.set("next", gateNext);
           redirect(
             response,
-            `/__fleet/login?app=${encodeURIComponent(destination)}`,
+            loginQuery.size ? `/__fleet/login?${loginQuery.toString()}` : "/__fleet/login",
             session.cookie,
           );
           return;
@@ -628,7 +701,7 @@ export async function start(home: string, options: StartOptions = {}) {
         }
         if (gate.authorized(request, host)) {
           if (!destination) {
-            redirect(response, "/");
+            redirect(response, gateNext || "/");
             return;
           }
           redirect(
@@ -637,7 +710,7 @@ export async function start(home: string, options: StartOptions = {}) {
           );
           return;
         }
-        send(response, 200, loginPage(destination));
+        send(response, 200, loginPage(destination, "", {}, gateNext));
         return;
       }
       if (isGate && url.pathname === "/phone" && request.method === "GET") {
@@ -691,10 +764,11 @@ export async function start(home: string, options: StartOptions = {}) {
           json(response, 401, { error: "Sign in through Fleet Gate." });
           return;
         }
-        redirect(
-          response,
-          `${originFor("gate")}/__fleet/login?app=${encodeURIComponent(isGate ? "" : name)}`,
-        );
+        const nextPath = isGate ? safeGateNext(`${url.pathname}${url.search}`) : "";
+        const loginTarget = nextPath
+          ? `${originFor("gate")}/__fleet/login?next=${encodeURIComponent(nextPath)}`
+          : `${originFor("gate")}/__fleet/login?app=${encodeURIComponent(isGate ? "" : name)}`;
+        redirect(response, loginTarget);
         return;
       }
       if (alias) {
@@ -719,6 +793,105 @@ export async function start(home: string, options: StartOptions = {}) {
         return;
       }
       if (isGate) {
+        if (url.pathname === "/join" && config!.mode !== "node") {
+          const fingerprint = caFingerprint(authority(home).pem);
+          if (request.method === "POST") {
+            const form = new URLSearchParams(await body(request, 4096));
+            const code = form.get("code") || "";
+            const action = form.get("action") || "";
+            if (action === "deny") {
+              const denied = peers.denyJoin(code);
+              if (!denied) {
+                send(
+                  response,
+                  404,
+                  joinApprovePage({
+                    code,
+                    fingerprint,
+                    state: "error",
+                    error: "That join request was not found or has expired.",
+                  }),
+                );
+                return;
+              }
+              send(
+                response,
+                200,
+                joinApprovePage({
+                  code: denied.code,
+                  hostname: denied.hostname,
+                  fingerprint,
+                  state: "denied",
+                }),
+              );
+              return;
+            }
+            const approved = peers.approveJoin(
+              code,
+              { ...config!, httpsPort },
+              authority(home).pem,
+            );
+            if (!approved) {
+              send(
+                response,
+                404,
+                joinApprovePage({
+                  code,
+                  fingerprint,
+                  state: "error",
+                  error: "That join request was not found or has expired.",
+                }),
+              );
+              return;
+            }
+            send(
+              response,
+              200,
+              joinApprovePage({
+                code: approved.code,
+                hostname: approved.hostname,
+                fingerprint,
+                state: "approved",
+              }),
+            );
+            return;
+          }
+          if (request.method !== "GET") {
+            json(response, 405, { error: "Method not allowed." });
+            return;
+          }
+          const code = url.searchParams.get("code") || "";
+          if (!code) {
+            send(response, 200, joinApprovePage({ fingerprint, state: "enter" }));
+            return;
+          }
+          const pending = peers.pendingJoin(code);
+          if (!pending || pending.status !== "pending") {
+            send(
+              response,
+              404,
+              joinApprovePage({
+                code,
+                fingerprint,
+                state: "error",
+                error: "That join request was not found or has expired.",
+              }),
+            );
+            return;
+          }
+          send(
+            response,
+            200,
+            joinApprovePage({
+              code: pending.code,
+              hostname: pending.hostname,
+              address: pending.address,
+              fingerprint,
+              state: "confirm",
+            }),
+          );
+          return;
+        }
         if (request.method !== "GET") {
           json(response, 405, { error: "Method not allowed." });
           return;
@@ -1137,6 +1310,23 @@ export async function start(home: string, options: StartOptions = {}) {
       }
       if (method === "invite") {
         json(response, 200, peers.invite({ ...config!, httpsPort }, authority(home).pem));
+        return;
+      }
+      if (method === "inviteCode") {
+        json(response, 200, peers.inviteCode({ ...config!, httpsPort }, authority(home).pem));
+        return;
+      }
+      if (method === "approveJoin") {
+        const approved = peers.approveJoin(
+          args.code,
+          { ...config!, httpsPort },
+          authority(home).pem,
+        );
+        if (!approved) {
+          json(response, 404, { error: "Unknown or expired join request." });
+          return;
+        }
+        json(response, 200, approved);
         return;
       }
       if (method === "peers") {
