@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.5"
+          bun-version: "1.5.0"
       - name: Verify tag matches package.json
         shell: bash
         run: |
@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.5"
+          bun-version: "1.5.0"
       - name: Package release archive
         shell: bash
         run: |
