@@ -421,6 +421,22 @@ export class Peers {
     return { code, pollToken, hostname: cleanHost, expires };
   }
 
+  pendingJoins(): PendingJoinView[] {
+    this.pruneJoinRequests();
+    const list: PendingJoinView[] = [];
+    for (const item of this.joinRequests.values()) {
+      if (item.status !== "pending") continue;
+      list.push({
+        code: item.code,
+        hostname: item.hostname,
+        address: item.address,
+        expires: item.expires,
+        status: item.status,
+      });
+    }
+    return list;
+  }
+
   pendingJoin(code: unknown): PendingJoinView | null {
     this.pruneJoinRequests();
     const key = normalizeJoinCode(code);

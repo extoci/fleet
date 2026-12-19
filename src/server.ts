@@ -799,6 +799,7 @@ export async function start(home: string, options: StartOptions = {}) {
             const form = new URLSearchParams(await body(request, 4096));
             const code = form.get("code") || "";
             const action = form.get("action") || "";
+            const returnHome = form.get("returnTo") === "/";
             if (action === "deny") {
               const denied = peers.denyJoin(code);
               if (!denied) {
@@ -812,6 +813,10 @@ export async function start(home: string, options: StartOptions = {}) {
                     error: "That join request was not found or has expired.",
                   }),
                 );
+                return;
+              }
+              if (returnHome) {
+                redirect(response, "/");
                 return;
               }
               send(
@@ -842,6 +847,10 @@ export async function start(home: string, options: StartOptions = {}) {
                   error: "That join request was not found or has expired.",
                 }),
               );
+              return;
+            }
+            if (returnHome) {
+              redirect(response, "/");
               return;
             }
             send(
@@ -912,7 +921,8 @@ export async function start(home: string, options: StartOptions = {}) {
           send(response, 200, phoneConnectedPage({ apps, routeClosed: phoneRouteClosed }));
           return;
         }
-        send(response, 200, homePage(apps));
+        const pendingJoins = config!.mode !== "node" ? peers.pendingJoins() : [];
+        send(response, 200, homePage(apps, { pendingJoins }));
         return;
       }
       if (!app) {

@@ -19,6 +19,12 @@ export interface GateAppView {
   online?: boolean;
 }
 
+export interface PendingJoinBannerItem {
+  code: string;
+  hostname: string;
+  address?: string;
+}
+
 export interface PageOptions {
   brandHref?: string;
   showLogout?: boolean;
@@ -26,6 +32,7 @@ export interface PageOptions {
   centered?: boolean;
   fontUrl?: string;
   script?: string;
+  pendingJoins?: PendingJoinBannerItem[];
 }
 
 const FAVICON_SVG =
@@ -155,6 +162,12 @@ html[data-blur-pii="1"] [data-pii]{filter:blur(4px);-webkit-user-select:none;use
 .arrow{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none;color:var(--dim);transition:color .15s,transform .18s}
 .app-row:hover .arrow,.app-row:focus-visible .arrow{color:var(--fg);transform:translateX(3px)}
 .empty{margin-top:32px;padding-top:24px;border-top:1px solid var(--border)}
+.join-banner{margin:24px 0 0;padding:18px 20px;border:1px solid var(--border-strong);border-radius:10px;background:var(--input)}
+.join-banner+.join-banner{margin-top:12px}
+.join-banner-meta{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.join-banner-host{font-size:16px;font-weight:500;color:var(--fg)}
+.join-banner-note{margin-top:6px;font-size:16px;color:var(--muted)}
+.join-banner .actions{margin-top:14px;gap:14px}
 .wiz-bars{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:32px}
 .wiz-bar{height:4px;padding:0;border:0;border-radius:999px;background:var(--border);cursor:pointer;transition:background-color .2s,opacity .2s}
 .wiz-bar[data-state="done"]{background:var(--violet);opacity:.45}
@@ -322,13 +335,27 @@ export const loginPage = (
   );
 };
 
+function renderPendingJoins(joins: PendingJoinBannerItem[] | undefined): string {
+  if (!joins?.length) return "";
+  return joins
+    .map((join) => {
+      const address = join.address ? ` · <span data-pii>${escape(join.address)}</span>` : "";
+      return `<section class="join-banner" aria-label="Pending computer join request"><div class="join-banner-meta"><span class="join-banner-host"><span data-pii>${escape(join.hostname)}</span>${address}</span><code>${escape(join.code)}</code></div><p class="join-banner-note">Wants to join your Fleet.</p><form method="post" action="/join"><input type="hidden" name="code" value="${escape(join.code)}"><input type="hidden" name="returnTo" value="/"><div class="actions"><button class="button" type="submit" name="action" value="approve">Approve</button><button class="text-btn" type="submit" name="action" value="deny">Deny</button></div></form></section>`;
+    })
+    .join("");
+}
+
 export const homePage = (apps: GateAppView[], options: PageOptions = {}): string =>
-  page("Your apps", `<h1>Welcome back.</h1>${renderAppList(apps)}`, {
-    brandHref: "/",
-    showLogout: true,
-    showPrivacyToggle: true,
-    ...options,
-  });
+  page(
+    "Your apps",
+    `<h1>Welcome back.</h1>${renderPendingJoins(options.pendingJoins)}${renderAppList(apps)}`,
+    {
+      brandHref: "/",
+      showLogout: true,
+      showPrivacyToggle: true,
+      ...options,
+    },
+  );
 
 const PHONE_WIZARD_SCRIPT = `(()=>{const steps=[...document.querySelectorAll('[data-pane]')];const bars=[...document.querySelectorAll('.wiz-bar')];if(!steps.length)return;const key='fleet-phone-step';const show=n=>{const cur=Math.max(1,Math.min(steps.length,n));steps.forEach((el,i)=>{el.hidden=i+1!==cur;});bars.forEach((b,i)=>{b.dataset.state=i+1===cur?'active':i+1<cur?'done':'todo';b.setAttribute('aria-current',i+1===cur?'step':'false');});try{sessionStorage.setItem(key,String(cur));}catch{}};document.addEventListener('click',e=>{const t=e.target instanceof Element?e.target.closest('[data-go]'):null;if(t)show(Number(t.getAttribute('data-go')));});let saved=1;try{const hash=Number(location.hash.replace('#step-',''));saved=hash>=1&&hash<=steps.length?hash:Number(sessionStorage.getItem(key))||1;}catch{}show(saved);})();`;
 

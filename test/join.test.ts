@@ -597,3 +597,54 @@ test("join endpoints enforce per-source limits, reject browser Origin headers, a
   await runCli(gatewayHome, "approve", liveCode);
   await pendingPromise;
 });
+
+test("Gate homepage shows pending join banner and one-click approve redirects home", async () => {
+  const { daemon, ca } = await fixture();
+  const { gateCookie } = await signin(daemon, ca);
+
+  // No banner when no join is pending
+  const before = await request(daemon, ca, "gate.fleet", "/", { cookie: gateCookie });
+  assert.equal(before.status, 200);
+  assert.doesNotMatch(before.text, /class="join-banner"/);
+
+  const gateway = await discoverGateway({
+    host: `127.0.0.1:${daemon.httpsPort}`,
+    allowLoopback: true,
+  });
+  let pendingCode = "";
+  const joinPromise = requestApprovalJoin(gateway, {
+    hostname: "home-banner-box",
+    pollIntervalMs: 50,
+    timeoutMs: 5_000,
+    allowLoopback: true,
+    onPending: (info) => {
+      pendingCode = info.code;
+    },
+  });
+  await until(() => Boolean(pendingCode));
+
+  // Pending request appears right on Gate homepage
+  const during = await request(daemon, ca, "gate.fleet", "/", { cookie: gateCookie });
+  assert.equal(during.status, 200);
+  assert.match(during.text, /join-banner/);
+  assert.match(during.text, /home-banner-box/);
+  assert.match(during.text, new RegExp(pendingCode));
+
+  // One-click approve from homepage redirects back to /
+  const approveRes = await request(daemon, ca, "gate.fleet", "/join", {
+    method: "POST",
+    cookie: gateCookie,
+    data: `code=${encodeURIComponent(pendingCode)}&action=approve&returnTo=%2F`,
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  });
+  assert.equal(approveRes.status, 303);
+  assert.equal(approveRes.headers.location, "/");
+
+  const invite = await joinPromise;
+  assert.equal(invite.ca, ca);
+
+  // Banner disappears once approved
+  const after = await request(daemon, ca, "gate.fleet", "/", { cookie: gateCookie });
+  assert.equal(after.status, 200);
+  assert.doesNotMatch(after.text, /class="join-banner"/);
+});

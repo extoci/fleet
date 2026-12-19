@@ -105,6 +105,25 @@ test("homePage escapes hostile app names inside the data-pii span", () => {
   );
 });
 
+test("homePage renders pending computer join banners with Approve/Deny and escapes hostname", () => {
+  const empty = homePage([]);
+  assert.doesNotMatch(empty, /class="join-banner"/);
+
+  const html = homePage([], {
+    pendingJoins: [
+      { code: "ABCD-EFGH", hostname: "<script>evil()</script>", address: "100.64.0.25" },
+    ],
+  });
+  assert.match(html, /class="join-banner"/);
+  assert.doesNotMatch(html, /<script>evil/);
+  assert.match(html, /&lt;script&gt;evil\(\)&lt;\/script&gt;/);
+  assert.match(html, /100\.64\.0\.25/);
+  assert.match(html, /ABCD-EFGH/);
+  assert.match(html, /name="returnTo" value="\/"/);
+  assert.match(html, /value="approve"/);
+  assert.match(html, /value="deny"/);
+});
+
 test("blur PII toggle renders on phoneConnectedPage with apps and no other pages", () => {
   const connected = phoneConnectedPage({
     apps: [{ name: "notes", url: "https://notes.fleet", running: true }],
