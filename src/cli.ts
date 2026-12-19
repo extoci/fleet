@@ -23,6 +23,8 @@ import {
   formatHelp,
   formatInit,
   formatInspect,
+  formatJoinCode,
+  formatJoinPending,
   formatNotice,
   formatPeerList,
   formatPhoneSetup,
@@ -67,6 +69,9 @@ const { values, positionals } = parseArgs({
     "https-port": { type: "string" },
     "dns-port": { type: "string" },
     output: { type: "string" },
+    stdout: { type: "boolean" },
+    ssh: { type: "boolean" },
+    host: { type: "string" },
     noopen: { type: "boolean" },
     home: { type: "string" },
     join: { type: "string" },
@@ -432,25 +437,10 @@ async function main(): Promise<void> {
       adminToken: old?.adminToken || secret(),
     };
     if (values.join) {
-      const invite = read<InviteFile | null>(path.resolve(values.join), null);
-      const { privateAddress } = await import("./peers.ts");
-      if (
-        !invite ||
-        invite.version !== 2 ||
-        !privateAddress(invite.address) ||
-        !invite.expires ||
-        invite.expires <= Date.now() ||
-        typeof invite.ca !== "string" ||
-        !invite.ca.startsWith("-----BEGIN CERTIFICATE-----") ||
-        typeof invite.port !== "number" ||
-        !Number.isInteger(invite.port) ||
-        invite.port < 1 ||
-        invite.port > 65535 ||
-        typeof invite.token !== "string" ||
-        invite.token.length < 32
-      ) {
-        throw new Error("Invalid or expired Fleet computer invitation.");
-      }
+      const { validateInvite } = await import("./join.ts");
+      const invite = validateInvite(read<InviteFile | null>(path.resolve(values.join), null), {
+        allowLoopback: Boolean(values.local),
+      });
       config.mode = "node";
       config.nodeId = old?.nodeId || randomUUID();
       config.nodeToken = old?.nodeToken || secret();
@@ -565,22 +555,171 @@ async function main(): Promise<void> {
     return;
   }
   if (command === "invite") {
-    if (!values.output) {
-      throw new Error("Use --output to save a private computer invitation file.");
+    if (values.output && values.stdout) {
+      throw new Error("Choose either --output FILE or --stdout, not both.");
     }
-    if (fs.existsSync(values.output)) {
-      throw new Error("The output file already exists.");
+    if (values.stdout) {
+      const invite = await rpc("invite");
+      process.stdout.write(`${JSON.stringify(invite)}\n`);
+      return;
     }
-    const target = path.resolve(values.output);
-    write(target, await rpc("invite"));
+    if (values.output) {
+      if (fs.existsSync(values.output)) {
+        throw new Error("The output file already exists.");
+      }
+      const target = path.resolve(values.output);
+      write(target, await rpc("invite"));
+      out(
+        values.json
+          ? `Computer invitation saved to ${target}. It expires in ten minutes. Transfer it privately to your other computer, then run fleet join FILE --install there.`
+          : formatNotice(
+              "ok",
+              `Computer invitation saved to ${shortenHome(target)}`,
+              "Expires in 10 minutes. Transfer it privately and run fleet join FILE --install.",
+            ),
+      );
+      return;
+    }
+    const result = await rpc<{
+      code: string;
+      expires: number;
+      fingerprint: string;
+      address?: string;
+      port: number;
+    }>("inviteCode");
+    out(values.json ? result : formatJoinCode(result.code, result.fingerprint));
+    return;
+  }
+  if (command === "approve") {
+    if (args.length !== 1) throw new Error("Usage: fleet approve CODE");
+    const result = await rpc<{ approved: true; code: string; hostname: string }>("approveJoin", {
+      code: args[0],
+    });
     out(
       values.json
-        ? `Computer invitation saved to ${target}. It expires in ten minutes. Transfer it privately to your other computer, then run fleet setup --join FILE --install there.`
+        ? result
         : formatNotice(
             "ok",
-            `Computer invitation saved to ${shortenHome(target)}`,
-            "Expires in 10 minutes. Transfer it privately and run fleet setup --join FILE --install.",
+            `Approved ${result.hostname} (${result.code}).`,
+            "Return to the other computer to finish setup.",
           ),
+    );
+    return;
+  }
+  if (command === "join") {
+    const {
+      discoverGateway,
+      fetchInviteViaSsh,
+      isJoinCode,
+      redeemJoinCode,
+      requestApprovalJoin,
+      validateInvite,
+    } = await import("./join.ts");
+    const { install, tailnet } = await import("./platform.ts");
+    const { authority, leaf } = await import("./certificates.ts");
+    const { caFingerprint } = await import("./peers.ts");
+    const target = args[0];
+    const allowLoopback = Boolean(values.local);
+    const gatewayPort = values["https-port"] ? Number(values["https-port"]) : 443;
+    if (!Number.isInteger(gatewayPort) || gatewayPort < 1 || gatewayPort > 65535) {
+      throw new Error("Ports must be between 1 and 65535.");
+    }
+    let invite;
+    let method: "ssh" | "file" | "code" | "approval";
+    if (values.ssh) {
+      method = "ssh";
+      let sshTarget = target || values.host;
+      if (!sshTarget) {
+        const discovered = await discoverGateway({ port: gatewayPort, allowLoopback });
+        sshTarget = discovered.dnsName || discovered.address;
+      }
+      invite = await fetchInviteViaSsh(sshTarget, { allowLoopback });
+    } else if (target && fs.existsSync(path.resolve(target))) {
+      method = "file";
+      invite = validateInvite(read<InviteFile | null>(path.resolve(target), null), {
+        allowLoopback,
+      });
+    } else if (target && isJoinCode(target)) {
+      method = "code";
+      const discovered = await discoverGateway({
+        host: values.host,
+        port: gatewayPort,
+        allowLoopback,
+      });
+      invite = await redeemJoinCode(discovered, target, { allowLoopback });
+    } else if (target) {
+      throw new Error(
+        `Unrecognized join target "${target}". Pass a join code (ABCD-EFGH), an invite file, or use --ssh [host].`,
+      );
+    } else {
+      method = "approval";
+      const discovered = await discoverGateway({
+        host: values.host,
+        port: gatewayPort,
+        allowLoopback,
+      });
+      invite = await requestApprovalJoin(discovered, {
+        allowLoopback,
+        onPending: (info) => {
+          if (!values.json) {
+            const label = discovered.hostName
+              ? `${discovered.hostName} (${info.address})`
+              : info.address;
+            console.log(
+              formatJoinPending({
+                code: info.code,
+                approveUrl: info.approveUrl,
+                fingerprint: info.fingerprint,
+                gateway: label,
+              }),
+            );
+          }
+        },
+      });
+    }
+    const old = configuration(home);
+    const net = values.local ? { addresses: ["127.0.0.1"], dnsName: "" } : tailnet();
+    const config: FleetConfig = {
+      version: 2,
+      ...old,
+      ...net,
+      httpsPort: old?.httpsPort || 443,
+      dnsPort: old?.dnsPort || 53,
+      adminPort: old?.adminPort || 42173,
+      adminToken: old?.adminToken || secret(),
+      mode: "node",
+      nodeId: old?.nodeId || randomUUID(),
+      nodeToken: old?.nodeToken || secret(),
+      gateway: {
+        address: invite.address,
+        port: invite.port,
+        ca: invite.ca,
+        joinToken: invite.token,
+      },
+    };
+    authority(home);
+    leaf(home, "gate.fleet");
+    write(path.join(home, "config.json"), config);
+    if (values.install) await install(home, config);
+    const fingerprint = caFingerprint(invite.ca);
+    if (values.json) {
+      out({
+        joined: true,
+        method,
+        installed: Boolean(values.install),
+        gateway: { address: invite.address, port: invite.port, fingerprint },
+        nodeId: config.nodeId,
+      });
+      return;
+    }
+    out(
+      formatNotice(
+        "ok",
+        `Connected to Fleet gateway at ${invite.address}:${invite.port}.`,
+        values.install
+          ? `Fingerprint: ${fingerprint} · Daemon installed.`
+          : `Fingerprint: ${fingerprint} · Run fleet daemon (or re-run with --install).`,
+      ),
     );
     return;
   }

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -18,6 +18,72 @@ import {
   withStateLock,
   write,
 } from "./state.ts";
+
+const JOIN_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export function caFingerprint(pem: string): string {
+  const body = pem
+    .replace(/-----BEGIN CERTIFICATE-----/g, "")
+    .replace(/-----END CERTIFICATE-----/g, "")
+    .replace(/\s+/g, "");
+  const digest = createHash("sha256")
+    .update(Buffer.from(body, "base64"))
+    .digest("hex")
+    .toUpperCase()
+    .slice(0, 16);
+  return digest.match(/.{1,4}/g)?.join(":") || digest;
+}
+
+export function normalizeJoinCode(value: unknown): string {
+  return String(value || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "");
+}
+
+export function formatJoinCode(raw: string): string {
+  const clean = normalizeJoinCode(raw);
+  return clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
+}
+
+function generateJoinCode(): string {
+  const bytes = randomBytes(8);
+  let raw = "";
+  for (let i = 0; i < 8; i++) {
+    raw += JOIN_CODE_ALPHABET[bytes[i]! % JOIN_CODE_ALPHABET.length];
+  }
+  return formatJoinCode(raw);
+}
+
+function sanitizeHostname(value: unknown): string {
+  const cleaned = String(value || "")
+    .replace(/[^\x20-\x7e]+/g, "")
+    .trim()
+    .slice(0, 64);
+  return cleaned || "another computer";
+}
+
+export interface PeerInvite {
+  version: 2;
+  address: string | undefined;
+  port: number;
+  ca: string;
+  token: string;
+  expires: number;
+}
+
+export interface PendingJoinView {
+  code: string;
+  hostname: string;
+  address?: string;
+  expires: number;
+  status: "pending" | "approved" | "denied";
+}
+
+interface PendingJoinRecord extends PendingJoinView {
+  pollToken: string;
+  invite?: PeerInvite;
+}
 
 export interface PeerTarget {
   address: string;
@@ -157,6 +223,8 @@ export class Peers {
   allowLoopback: boolean;
   pending: Map<string, boolean>;
   dataListeners: Set<(app: PeerAppRecord) => void>;
+  joinRequests: Map<string, PendingJoinRecord>;
+  codeFailures: Map<string, number[]>;
 
   constructor(home: string, runtime: Runtime, { allowLoopback = false } = {}) {
     this.home = home;
@@ -164,6 +232,8 @@ export class Peers {
     this.allowLoopback = allowLoopback;
     this.pending = new Map();
     this.dataListeners = new Set();
+    this.joinRequests = new Map();
+    this.codeFailures = new Map();
   }
 
   all(): PeerRecord[] {
@@ -224,23 +294,179 @@ export class Peers {
     return this.list().find((app) => app.name === name);
   }
 
-  invite(config: Pick<FleetConfig, "addresses" | "httpsPort">, ca: string) {
+  invite(config: Pick<FleetConfig, "addresses" | "httpsPort">, ca: string): PeerInvite {
     const token = secret();
-    const file = path.join(this.home, "node-invites.json");
-    const invites = read<Record<string, number>>(file, {});
-    for (const [key, value] of Object.entries(invites)) {
-      if (value < Date.now()) delete invites[key];
-    }
-    invites[createHash("sha256").update(token).digest("hex")] = Date.now() + 600_000;
-    write(file, invites);
+    const expires = Date.now() + 600_000;
+    withStateLock(this.home, () => {
+      const file = path.join(this.home, "node-invites.json");
+      const invites = read<Record<string, number>>(file, {});
+      for (const [key, value] of Object.entries(invites)) {
+        if (value < Date.now()) delete invites[key];
+      }
+      invites[createHash("sha256").update(token).digest("hex")] = expires;
+      write(file, invites);
+    });
     return {
       version: 2,
       address: config.addresses.find((a) => a.includes(".")),
       port: config.httpsPort,
       ca,
       token,
-      expires: Date.now() + 600_000,
+      expires,
     };
+  }
+
+  inviteCode(config: Pick<FleetConfig, "addresses" | "httpsPort">, ca: string) {
+    const code = generateJoinCode();
+    const clean = normalizeJoinCode(code);
+    const expires = Date.now() + 600_000;
+    withStateLock(this.home, () => {
+      const file = path.join(this.home, "node-join-codes.json");
+      const codes = read<Record<string, number>>(file, {});
+      const now = Date.now();
+      for (const [key, value] of Object.entries(codes)) {
+        if (value < now) delete codes[key];
+      }
+      if (Object.keys(codes).length >= 20) {
+        throw new Error("Too many unused join codes. Wait ten minutes.");
+      }
+      codes[createHash("sha256").update(clean).digest("hex")] = expires;
+      write(file, codes);
+    });
+    return {
+      code,
+      expires,
+      fingerprint: caFingerprint(ca),
+      address: config.addresses.find((a) => a.includes(".")),
+      port: config.httpsPort,
+    };
+  }
+
+  redeemCode(
+    code: unknown,
+    config: Pick<FleetConfig, "addresses" | "httpsPort">,
+    ca: string,
+    remoteAddress = "unknown",
+  ): PeerInvite | null {
+    const now = Date.now();
+    const recent = (this.codeFailures.get(remoteAddress) || []).filter((t) => now - t < 60_000);
+    if (recent.length >= 5) return null;
+    const clean = normalizeJoinCode(code);
+    const matched = withStateLock(this.home, () => {
+      const file = path.join(this.home, "node-join-codes.json");
+      const codes = read<Record<string, number>>(file, {});
+      let changed = false;
+      for (const [key, value] of Object.entries(codes)) {
+        if (value < now) {
+          delete codes[key];
+          changed = true;
+        }
+      }
+      if (clean.length !== 8) {
+        if (changed) write(file, codes);
+        return false;
+      }
+      const key = createHash("sha256").update(clean).digest("hex");
+      if (!codes[key] || codes[key] < now) {
+        if (changed) write(file, codes);
+        return false;
+      }
+      delete codes[key];
+      write(file, codes);
+      return true;
+    });
+    if (!matched) {
+      this.codeFailures.set(remoteAddress, [...recent, now]);
+      return null;
+    }
+    this.codeFailures.delete(remoteAddress);
+    return this.invite(config, ca);
+  }
+
+  private pruneJoinRequests(): void {
+    const now = Date.now();
+    for (const [key, item] of this.joinRequests) {
+      if (item.expires < now) this.joinRequests.delete(key);
+    }
+  }
+
+  requestJoin(hostname: unknown, address?: string) {
+    this.pruneJoinRequests();
+    if (this.joinRequests.size >= 20) {
+      throw new Error("Too many pending join requests. Wait a few minutes.");
+    }
+    const code = generateJoinCode();
+    const key = normalizeJoinCode(code);
+    const pollToken = secret();
+    const cleanHost = sanitizeHostname(hostname);
+    const expires = Date.now() + 600_000;
+    this.joinRequests.set(key, {
+      code,
+      hostname: cleanHost,
+      address: address ? address.replace(/^::ffff:/, "") : undefined,
+      expires,
+      status: "pending",
+      pollToken,
+    });
+    return { code, pollToken, hostname: cleanHost, expires };
+  }
+
+  pendingJoin(code: unknown): PendingJoinView | null {
+    this.pruneJoinRequests();
+    const key = normalizeJoinCode(code);
+    const item = this.joinRequests.get(key);
+    if (!item) return null;
+    return {
+      code: item.code,
+      hostname: item.hostname,
+      address: item.address,
+      expires: item.expires,
+      status: item.status,
+    };
+  }
+
+  approveJoin(
+    code: unknown,
+    config: Pick<FleetConfig, "addresses" | "httpsPort">,
+    ca: string,
+  ): { approved: true; code: string; hostname: string } | null {
+    this.pruneJoinRequests();
+    const key = normalizeJoinCode(code);
+    const item = this.joinRequests.get(key);
+    if (!item || item.status !== "pending") return null;
+    item.status = "approved";
+    item.invite = this.invite(config, ca);
+    return { approved: true, code: item.code, hostname: item.hostname };
+  }
+
+  denyJoin(code: unknown): { denied: true; code: string; hostname: string } | null {
+    this.pruneJoinRequests();
+    const key = normalizeJoinCode(code);
+    const item = this.joinRequests.get(key);
+    if (!item || item.status !== "pending") return null;
+    item.status = "denied";
+    return { denied: true, code: item.code, hostname: item.hostname };
+  }
+
+  pollJoin(
+    pollToken: unknown,
+  ): { status: "pending" | "denied" | "expired" } | { status: "approved"; invite: PeerInvite } {
+    this.pruneJoinRequests();
+    if (typeof pollToken !== "string" || pollToken.length < 32) return { status: "expired" };
+    for (const [key, item] of this.joinRequests) {
+      if (sameSecret(pollToken, item.pollToken)) {
+        if (item.status === "approved" && item.invite) {
+          this.joinRequests.delete(key);
+          return { status: "approved", invite: item.invite };
+        }
+        if (item.status === "denied") {
+          this.joinRequests.delete(key);
+          return { status: "denied" };
+        }
+        return { status: "pending" };
+      }
+    }
+    return { status: "expired" };
   }
 
   async announce(token: string | undefined, info: Record<string, unknown>) {

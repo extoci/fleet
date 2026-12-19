@@ -304,11 +304,20 @@ function renderAppList(apps: GateAppView[]): string {
   return `<ul class="app-list">${apps.map(renderAppRow).join("")}</ul>`;
 }
 
-export const loginPage = (app: string, error = "", options: PageOptions = {}): string => {
+export const loginPage = (
+  app: string,
+  error = "",
+  options: PageOptions = {},
+  next = "",
+): string => {
   const target = app || "fleet";
+  const query = new URLSearchParams();
+  if (app) query.set("app", app);
+  if (next) query.set("next", next);
+  const action = query.size ? `/__fleet/login?${query.toString()}` : "/__fleet/login";
   return page(
     "Fleet Gate",
-    `<h1><code class="app-code">${escape(target)}</code> needs you to log in first.</h1><p>Run <code>fleet gate</code> on the machine that runs Fleet to get your device code.</p>${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}<form class="login-form" method="post" action="/__fleet/login?app=${encodeURIComponent(app)}"><input id="code" class="code-input" name="code" aria-label="Device code" placeholder="A1B2 C3D4 E5F6" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" autofocus required maxlength="32"><div class="actions"><button class="button" type="submit">Connect device</button></div></form>`,
+    `<h1><code class="app-code">${escape(target)}</code> needs you to log in first.</h1><p>Run <code>fleet gate</code> on the machine that runs Fleet to get your device code.</p>${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}<form class="login-form" method="post" action="${action}"><input id="code" class="code-input" name="code" aria-label="Device code" placeholder="A1B2 C3D4 E5F6" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" autofocus required maxlength="32"><div class="actions"><button class="button" type="submit">Connect device</button></div></form>`,
     options,
   );
 };
@@ -420,5 +429,47 @@ export const servicePage = (
       brandHref: gateUrl || undefined,
       ...options,
     },
+  );
+};
+
+export const joinApprovePage = (
+  params: {
+    code?: string;
+    hostname?: string;
+    address?: string;
+    fingerprint: string;
+    state: "enter" | "confirm" | "approved" | "denied" | "error";
+    error?: string;
+  },
+  options: PageOptions = {},
+): string => {
+  if (params.state === "approved") {
+    return page(
+      "Computer approved",
+      `<h1>Computer <span>approved.</span></h1><p><code>${escape(params.hostname || "This computer")}</code> can now join your Fleet. Return to its terminal to finish setup.</p><div class="actions" style="margin-top:24px"><a class="button" href="/">All apps</a></div>`,
+      { brandHref: "/", showLogout: true, ...options },
+    );
+  }
+  if (params.state === "denied") {
+    return page(
+      "Join denied",
+      `<h1>Request <span>denied.</span></h1><p><code>${escape(params.hostname || "That computer")}</code> was not added to your Fleet.</p><div class="actions" style="margin-top:24px"><a class="button" href="/">All apps</a></div>`,
+      { brandHref: "/", showLogout: true, ...options },
+    );
+  }
+  if (params.state === "confirm" && params.code) {
+    const details = params.address
+      ? `<code>${escape(params.hostname || "another computer")}</code> (${escape(params.address)})`
+      : `<code>${escape(params.hostname || "another computer")}</code>`;
+    return page(
+      "Approve computer",
+      `<h1>Approve <span>computer.</span></h1><p>${details} wants to join your Fleet.</p><p>Confirm the code <code>${escape(params.code)}</code> and gateway fingerprint <code>${escape(params.fingerprint)}</code> match its terminal.</p><form class="login-form" method="post" action="/join"><input type="hidden" name="code" value="${escape(params.code)}"><div class="actions"><button class="button" type="submit" name="action" value="approve">Approve computer</button><button class="text-btn" type="submit" name="action" value="deny">Deny</button></div></form>`,
+      { brandHref: "/", showLogout: true, ...options },
+    );
+  }
+  return page(
+    "Approve computer",
+    `<h1>Approve <span>computer.</span></h1><p>Enter the join code shown by <code>fleet join</code> on the other computer.</p>${params.error ? `<p class="error" role="alert">${escape(params.error)}</p>` : ""}<form class="login-form" method="get" action="/join"><input id="code" class="code-input" name="code" aria-label="Join code" placeholder="ABCD-EFGH" value="${escape(params.code || "")}" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" autofocus required maxlength="16"><div class="actions"><button class="button" type="submit">Continue</button></div></form>`,
+    { brandHref: "/", showLogout: true, ...options },
   );
 };
