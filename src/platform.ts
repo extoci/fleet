@@ -17,10 +17,12 @@ const run = (exe: string, args: string[], options: ExecFileSyncOptions = {}): st
     ...options,
   }) as string;
 
+let defaultPromptStdio: ExecFileSyncOptions["stdio"] = "inherit";
+
 // sudo, macOS trust changes and Windows root store changes wait for a person
 // to answer a prompt, so allow time for it.
 const prompted = (exe: string, args: string[], options: ExecFileSyncOptions = {}): string =>
-  run(exe, args, { stdio: "inherit", timeout: 600_000, ...options });
+  run(exe, args, { stdio: defaultPromptStdio, timeout: 600_000, ...options });
 
 const sudo = (args: string[], options: ExecFileSyncOptions = {}): string =>
   prompted("sudo", args, options);
@@ -675,6 +677,21 @@ export function serviceFiles(
 }
 
 export async function install(
+  home: string,
+  config: FleetConfig,
+  refresh?: { active: boolean },
+  options: { quietStdout?: boolean } = {},
+): Promise<void> {
+  const previousStdio = defaultPromptStdio;
+  if (options.quietStdout) defaultPromptStdio = ["inherit", process.stderr, "inherit"];
+  try {
+    return await installWithCurrentStdio(home, config, refresh);
+  } finally {
+    defaultPromptStdio = previousStdio;
+  }
+}
+
+async function installWithCurrentStdio(
   home: string,
   config: FleetConfig,
   refresh?: { active: boolean },

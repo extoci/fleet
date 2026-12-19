@@ -437,6 +437,31 @@ test("probeGateway enforces a total deadline against a slow trickle peer", async
   assert.ok(elapsed < 400, `Expected probe to abort near 80ms deadline, took ${elapsed}ms`);
 });
 
+test("probeGateway destroys non-200 responses so hanging peers cannot keep the process alive", async () => {
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-hang404-"));
+  cleanups.push(() => fs.rmSync(tempHome, { recursive: true, force: true }));
+  authority(tempHome);
+  const cert = leaf(tempHome, "gate.fleet");
+
+  let serverClosedConnection = false;
+  const server = https.createServer({ key: cert.key, cert: cert.cert }, (_req, res) => {
+    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.flushHeaders();
+    res.on("close", () => {
+      serverClosedConnection = true;
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+  const result = await probeGateway("127.0.0.1", (server.address() as { port: number }).port, {
+    timeoutMs: 1_000,
+    allowLoopback: true,
+  });
+  assert.equal(result, null);
+  await until(() => serverClosedConnection, 1_000);
+});
+
 test("fleet join --json emits pending approval details on stderr and final result on stdout", async () => {
   const { home: gatewayHome, daemon } = await fixture();
   const nodeHome = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-json-join-"));

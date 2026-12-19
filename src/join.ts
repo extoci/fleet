@@ -127,7 +127,7 @@ function fetchJoinInfo(
       },
       (response) => {
         if (response.statusCode !== 200) {
-          response.resume();
+          request.destroy();
           finish(null);
           return;
         }
