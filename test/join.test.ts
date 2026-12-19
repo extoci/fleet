@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { test } from "bun:test";
+import { authority, leaf } from "../src/certificates.ts";
 import {
+  buildSshInviteArgs,
   discoverGateway,
   fetchInviteViaSsh,
   isJoinCode,
@@ -13,9 +16,10 @@ import {
   redeemJoinCode,
   requestApprovalJoin,
 } from "../src/join.ts";
-import { caFingerprint } from "../src/peers.ts";
+import { caFingerprint, type PeerRecord, Peers } from "../src/peers.ts";
+import { start } from "../src/server.ts";
 import { type FleetConfig, read } from "../src/state.ts";
-import { cleanups, cli, fixture, request, runCli, signin } from "./integration-helpers.ts";
+import { cleanups, cli, fixture, request, runCli, signin, until } from "./integration-helpers.ts";
 
 const exec = promisify(execFile);
 
@@ -250,4 +254,301 @@ test("Option B: fleet invite --stdout and fetchInviteViaSsh", async () => {
   assert.equal(invite.version, 2);
   assert.equal(invite.ca, ca);
   assert.equal(invite.port, daemon.httpsPort);
+
+  // Verify SSH argument builder rejects option injection and includes option terminator
+  assert.deepEqual(buildSshInviteArgs("user@gateway-host"), [
+    "--",
+    "user@gateway-host",
+    "fleet",
+    "invite",
+    "--stdout",
+  ]);
+  for (const bad of ["-G", "-oProxyCommand=id", "", "host with space"]) {
+    assert.throws(() => buildSshInviteArgs(bad), /Invalid SSH target/);
+    await assert.rejects(() => fetchInviteViaSsh(bad), /Invalid SSH target/);
+  }
+});
+
+test("CA binding: ignores server-claimed fingerprint and rejects mismatched invite CA", async () => {
+  const realHome = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-ca-real-"));
+  const otherHome = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-ca-other-"));
+  cleanups.push(() => fs.rmSync(realHome, { recursive: true, force: true }));
+  cleanups.push(() => fs.rmSync(otherHome, { recursive: true, force: true }));
+
+  const realCa = authority(realHome).pem;
+  const realLeaf = leaf(realHome, "gate.fleet");
+  const otherCa = authority(otherHome).pem;
+  const expectedFingerprint = caFingerprint(realCa);
+
+  const server = https.createServer({ key: realLeaf.key, cert: realLeaf.cert }, (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/__fleet/join/request") {
+      res.end(
+        JSON.stringify({
+          code: "ABCD-EFGH",
+          pollToken: "a".repeat(64),
+          hostname: "test-host",
+          expires: Date.now() + 60_000,
+          approveUrl: "https://gate.fleet/join?code=ABCD-EFGH",
+          fingerprint: "FFFF:FFFF:FFFF:FFFF",
+        }),
+      );
+      return;
+    }
+    if (req.url === "/__fleet/join/poll") {
+      res.end(
+        JSON.stringify({
+          status: "approved",
+          invite: {
+            version: 2,
+            address: "127.0.0.1",
+            port: (server.address() as { port: number }).port,
+            ca: otherCa,
+            token: "b".repeat(64),
+            expires: Date.now() + 60_000,
+          },
+        }),
+      );
+      return;
+    }
+    if (req.url === "/__fleet/join/redeem") {
+      res.end(
+        JSON.stringify({
+          version: 2,
+          address: "127.0.0.1",
+          port: (server.address() as { port: number }).port,
+          ca: otherCa,
+          token: "c".repeat(64),
+          expires: Date.now() + 60_000,
+        }),
+      );
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as { port: number }).port;
+  const gateway = { address: "127.0.0.1", port, ca: realCa, fingerprint: expectedFingerprint };
+
+  let displayedFingerprint = "";
+  await assert.rejects(
+    () =>
+      requestApprovalJoin(gateway, {
+        allowLoopback: true,
+        pollIntervalMs: 10,
+        timeoutMs: 2_000,
+        onPending: (info) => {
+          displayedFingerprint = info.fingerprint;
+        },
+      }),
+    /CA does not match/,
+  );
+  assert.equal(displayedFingerprint, expectedFingerprint);
+
+  await assert.rejects(
+    () => redeemJoinCode(gateway, "ABCD-EFGH", { allowLoopback: true }),
+    /CA does not match/,
+  );
+});
+
+test("rejoining an already-enrolled node succeeds cleanly on registration", async () => {
+  const { home: gatewayHome, daemon: gateway } = await fixture({ allowLoopbackPeers: true });
+  const nodeHome = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-rejoin-"));
+  cleanups.push(() => fs.rmSync(nodeHome, { recursive: true, force: true }));
+
+  const firstCode = await runCli<{ code: string }>(gatewayHome, "invite");
+  await runCli(
+    nodeHome,
+    "join",
+    firstCode.code,
+    "--host",
+    `127.0.0.1:${gateway.httpsPort}`,
+    "--local",
+  );
+
+  const node1 = await start(nodeHome, {
+    hosts: ["127.0.0.1"],
+    httpsPort: 0,
+    dnsPort: 0,
+    adminPort: 0,
+  });
+  cleanups.push(() => node1.close());
+  await until(() => read<PeerRecord[]>(path.join(gatewayHome, "peers.json"), []).length === 1);
+  const firstNodeId = read<PeerRecord[]>(path.join(gatewayHome, "peers.json"), [])[0]!.id;
+  await node1.close();
+
+  // Rejoin the same gateway with a fresh code
+  const secondCode = await runCli<{ code: string }>(gatewayHome, "invite");
+  await runCli(
+    nodeHome,
+    "join",
+    secondCode.code,
+    "--host",
+    `127.0.0.1:${gateway.httpsPort}`,
+    "--local",
+  );
+
+  const node2 = await start(nodeHome, {
+    hosts: ["127.0.0.1"],
+    httpsPort: 0,
+    dnsPort: 0,
+    adminPort: 0,
+  });
+  cleanups.push(() => node2.close());
+  await until(() => {
+    const cfg = read<FleetConfig | null>(path.join(nodeHome, "config.json"), null);
+    return cfg?.gateway?.joinToken === undefined;
+  });
+  const enrolled = read<PeerRecord[]>(path.join(gatewayHome, "peers.json"), []);
+  assert.equal(enrolled.length, 1);
+  assert.equal(enrolled[0]!.id, firstNodeId);
+});
+
+test("probeGateway enforces a total deadline against a slow trickle peer", async () => {
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-trickle-"));
+  cleanups.push(() => fs.rmSync(tempHome, { recursive: true, force: true }));
+  authority(tempHome);
+  const cert = leaf(tempHome, "gate.fleet");
+
+  const timers: ReturnType<typeof setInterval>[] = [];
+  const server = https.createServer({ key: cert.key, cert: cert.cert }, (_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    const timer = setInterval(() => {
+      if (!res.destroyed) res.write(" ");
+    }, 15);
+    timers.push(timer);
+    res.on("close", () => clearInterval(timer));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => {
+    for (const timer of timers) clearInterval(timer);
+    return new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const startedAt = Date.now();
+  const result = await probeGateway("127.0.0.1", (server.address() as { port: number }).port, {
+    timeoutMs: 80,
+    allowLoopback: true,
+  });
+  const elapsed = Date.now() - startedAt;
+  assert.equal(result, null);
+  assert.ok(elapsed < 400, `Expected probe to abort near 80ms deadline, took ${elapsed}ms`);
+});
+
+test("fleet join --json emits pending approval details on stderr and final result on stdout", async () => {
+  const { home: gatewayHome, daemon } = await fixture();
+  const nodeHome = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-json-join-"));
+  cleanups.push(() => fs.rmSync(nodeHome, { recursive: true, force: true }));
+
+  const child = spawn(
+    process.execPath,
+    [
+      cli,
+      "--home",
+      nodeHome,
+      "join",
+      "--host",
+      `127.0.0.1:${daemon.httpsPort}`,
+      "--local",
+      "--json",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  cleanups.push(() => {
+    if (!child.killed) child.kill("SIGTERM");
+  });
+
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString();
+  });
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString();
+  });
+
+  await until(() => stderr.includes("\n"));
+  const pending = JSON.parse(stderr.trim().split("\n")[0]!) as {
+    pending: boolean;
+    code: string;
+    approveUrl: string;
+    fingerprint: string;
+  };
+  assert.equal(pending.pending, true);
+  assert.equal(isJoinCode(pending.code), true);
+  assert.ok(pending.approveUrl.includes(pending.code));
+
+  await runCli(gatewayHome, "approve", pending.code);
+
+  const exitCode = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  assert.equal(exitCode, 0);
+  const finalResult = JSON.parse(stdout) as { joined: boolean; method: string };
+  assert.equal(finalResult.joined, true);
+  assert.equal(finalResult.method, "approval");
+});
+
+test("join endpoints enforce per-source limits, reject browser Origin headers, and preserve next through Gate login", async () => {
+  const { home: gatewayHome, daemon, ca } = await fixture();
+
+  // Cross-origin browser request to CLI-only /__fleet/join/request is rejected
+  const crossOrigin = await request(daemon, ca, "gate.fleet", "/__fleet/join/request", {
+    method: "POST",
+    data: JSON.stringify({ hostname: "browser-caller" }),
+    origin: "https://evil.example",
+  });
+  assert.equal(crossOrigin.status, 403);
+
+  // Per-source cap: one caller creating 5 requests keeps at most 3 active and never starves another IP
+  const peers = new Peers(gatewayHome, daemon.runtime, { allowLoopback: true });
+  for (let i = 0; i < 5; i++) {
+    peers.requestJoin(`noisy-${i}`, "100.64.0.20");
+  }
+  const noisyCount = [...peers.joinRequests.values()].filter(
+    (r) => r.address === "100.64.0.20",
+  ).length;
+  assert.equal(noisyCount, 3);
+  const other = peers.requestJoin("legit-laptop", "100.64.0.21");
+  assert.equal(isJoinCode(other.code), true);
+
+  // Full Gate login flow with next=/join?code=... lands directly on /join?code=...
+  const gateway = await discoverGateway({
+    host: `127.0.0.1:${daemon.httpsPort}`,
+    allowLoopback: true,
+  });
+  let liveCode = "";
+  const pendingPromise = requestApprovalJoin(gateway, {
+    hostname: "redirect-box",
+    pollIntervalMs: 50,
+    timeoutMs: 3_000,
+    allowLoopback: true,
+    onPending: (info) => {
+      liveCode = info.code;
+    },
+  });
+  await until(() => Boolean(liveCode));
+
+  const nextPath = `/join?code=${liveCode}`;
+  const loginPost = await request(
+    daemon,
+    ca,
+    "gate.fleet",
+    `/__fleet/login?next=${encodeURIComponent(nextPath)}`,
+    {
+      method: "POST",
+      data: `code=${daemon.gate.pair()}`,
+    },
+  );
+  assert.equal(loginPost.status, 303);
+  const gateCookie = loginPost.headers["set-cookie"]?.[0].split(";")[0];
+  const loginGet = await request(daemon, ca, "gate.fleet", loginPost.headers.location!, {
+    cookie: gateCookie,
+  });
+  assert.equal(loginGet.status, 303);
+  assert.equal(loginGet.headers.location, nextPath);
+
+  // Clean up the pending request
+  await runCli(gatewayHome, "approve", liveCode);
+  await pendingPromise;
 });

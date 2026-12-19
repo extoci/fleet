@@ -661,23 +661,34 @@ async function main(): Promise<void> {
       invite = await requestApprovalJoin(discovered, {
         allowLoopback,
         onPending: (info) => {
-          if (!values.json) {
-            const label = discovered.hostName
-              ? `${discovered.hostName} (${info.address})`
-              : info.address;
-            console.log(
-              formatJoinPending({
+          if (values.json) {
+            process.stderr.write(
+              `${JSON.stringify({
+                pending: true,
                 code: info.code,
                 approveUrl: info.approveUrl,
                 fingerprint: info.fingerprint,
-                gateway: label,
-              }),
+                gateway: { address: info.address, port: info.port },
+              })}\n`,
             );
+            return;
           }
+          const label = discovered.hostName
+            ? `${discovered.hostName} (${info.address})`
+            : info.address;
+          console.log(
+            formatJoinPending({
+              code: info.code,
+              approveUrl: info.approveUrl,
+              fingerprint: info.fingerprint,
+              gateway: label,
+            }),
+          );
         },
       });
     }
     const old = configuration(home);
+    const sameGateway = old?.mode === "node" && old.gateway?.ca === invite.ca;
     const net = values.local ? { addresses: ["127.0.0.1"], dnsName: "" } : tailnet();
     const config: FleetConfig = {
       version: 2,
@@ -688,8 +699,8 @@ async function main(): Promise<void> {
       adminPort: old?.adminPort || 42173,
       adminToken: old?.adminToken || secret(),
       mode: "node",
-      nodeId: old?.nodeId || randomUUID(),
-      nodeToken: old?.nodeToken || secret(),
+      nodeId: sameGateway && old?.nodeId ? old.nodeId : randomUUID(),
+      nodeToken: sameGateway && old?.nodeToken ? old.nodeToken : secret(),
       gateway: {
         address: invite.address,
         port: invite.port,

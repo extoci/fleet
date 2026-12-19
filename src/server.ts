@@ -545,38 +545,34 @@ export async function start(home: string, options: StartOptions = {}) {
       if (
         isGate &&
         config!.mode !== "node" &&
-        url.pathname === "/__fleet/join/request" &&
-        request.method === "POST"
+        request.method === "POST" &&
+        (url.pathname === "/__fleet/join/request" ||
+          url.pathname === "/__fleet/join/poll" ||
+          url.pathname === "/__fleet/join/redeem")
       ) {
-        const payload = JSON.parse(await body(request, 4096)) as { hostname?: unknown };
-        const pending = peers.requestJoin(payload?.hostname, request.socket.remoteAddress);
-        const ca = authority(home).pem;
-        json(response, 200, {
-          ...pending,
-          address: config!.addresses.find((a) => a.includes(".")),
-          port: httpsPort,
-          ca,
-          fingerprint: caFingerprint(ca),
-          approveUrl: `${originFor("gate")}/join?code=${encodeURIComponent(pending.code)}`,
-        });
-        return;
-      }
-      if (
-        isGate &&
-        config!.mode !== "node" &&
-        url.pathname === "/__fleet/join/poll" &&
-        request.method === "POST"
-      ) {
-        const payload = JSON.parse(await body(request, 4096)) as { pollToken?: unknown };
-        json(response, 200, peers.pollJoin(payload?.pollToken));
-        return;
-      }
-      if (
-        isGate &&
-        config!.mode !== "node" &&
-        url.pathname === "/__fleet/join/redeem" &&
-        request.method === "POST"
-      ) {
+        if (request.headers.origin) {
+          json(response, 403, { error: "Browser requests are not allowed on this endpoint." });
+          return;
+        }
+        if (url.pathname === "/__fleet/join/request") {
+          const payload = JSON.parse(await body(request, 4096)) as { hostname?: unknown };
+          const pending = peers.requestJoin(payload?.hostname, request.socket.remoteAddress);
+          const ca = authority(home).pem;
+          json(response, 200, {
+            ...pending,
+            address: config!.addresses.find((a) => a.includes(".")),
+            port: httpsPort,
+            ca,
+            fingerprint: caFingerprint(ca),
+            approveUrl: `${originFor("gate")}/join?code=${encodeURIComponent(pending.code)}`,
+          });
+          return;
+        }
+        if (url.pathname === "/__fleet/join/poll") {
+          const payload = JSON.parse(await body(request, 4096)) as { pollToken?: unknown };
+          json(response, 200, peers.pollJoin(payload?.pollToken));
+          return;
+        }
         const payload = JSON.parse(await body(request, 4096)) as { code?: unknown };
         const invite = peers.redeemCode(
           payload?.code,

@@ -110,6 +110,7 @@ function fetchJoinInfo(
     ) => {
       if (settled) return;
       settled = true;
+      clearTimeout(deadline);
       resolve(value);
     };
     const request = https.request(
@@ -151,10 +152,10 @@ function fetchJoinInfo(
         response.on("error", () => finish(null));
       },
     );
-    request.setTimeout(options.timeoutMs, () => {
+    const deadline = setTimeout(() => {
       request.destroy();
       finish(null);
-    });
+    }, options.timeoutMs);
     request.on("error", () => finish(null));
     request.end();
   });
@@ -317,6 +318,14 @@ export function pinnedGatewayRequest<T = unknown>(
   timeoutMs = 15_000,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err?: Error, value?: T) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      if (err) reject(err);
+      else resolve(value!);
+    };
     const data = JSON.stringify(payload);
     const request = https.request(
       {
@@ -339,7 +348,9 @@ export function pinnedGatewayRequest<T = unknown>(
         response.on("data", (chunk: Buffer) => {
           size += chunk.length;
           if (size > 1_000_000) {
-            request.destroy(new Error("Gateway response exceeded limit."));
+            const err = new Error("Gateway response exceeded limit.");
+            request.destroy(err);
+            finish(err);
           } else {
             chunks.push(chunk);
           }
@@ -348,23 +359,38 @@ export function pinnedGatewayRequest<T = unknown>(
           try {
             const parsed = JSON.parse(Buffer.concat(chunks).toString()) as { error?: string } & T;
             if (response.statusCode !== 200) {
-              reject(new Error(parsed.error || "Fleet gateway rejected the request."));
+              finish(new Error(parsed.error || "Fleet gateway rejected the request."));
             } else {
-              resolve(parsed);
+              finish(undefined, parsed);
             }
           } catch (error) {
-            reject(error);
+            finish(error instanceof Error ? error : new Error(String(error)));
           }
         });
-        response.on("error", reject);
+        response.on("error", (error) => finish(error));
       },
     );
-    request.setTimeout(timeoutMs, () => {
-      request.destroy(new Error("Timed out waiting for the Fleet gateway."));
-    });
-    request.on("error", reject);
+    const deadline = setTimeout(() => {
+      const err = new Error("Timed out waiting for the Fleet gateway.");
+      request.destroy(err);
+      finish(err);
+    }, timeoutMs);
+    request.on("error", (error) => finish(error));
     request.end(data);
   });
+}
+
+function assertMatchesPinnedGateway(
+  invite: ValidatedInvite,
+  gateway: Pick<DiscoveredGateway, "address" | "port" | "ca">,
+): ValidatedInvite {
+  if (invite.ca !== gateway.ca) {
+    throw new Error("Gateway invitation CA does not match the pinned gateway certificate.");
+  }
+  if (invite.address !== gateway.address || invite.port !== gateway.port) {
+    throw new Error("Gateway invitation address does not match the discovered gateway.");
+  }
+  return invite;
 }
 
 export async function redeemJoinCode(
@@ -373,7 +399,7 @@ export async function redeemJoinCode(
   options: { allowLoopback?: boolean } = {},
 ): Promise<ValidatedInvite> {
   const invite = await pinnedGatewayRequest<unknown>(gateway, "/__fleet/join/redeem", { code });
-  return validateInvite(invite, options);
+  return assertMatchesPinnedGateway(validateInvite(invite, options), gateway);
 }
 
 export async function requestApprovalJoin(
@@ -393,13 +419,14 @@ export async function requestApprovalJoin(
     hostname: string;
     expires: number;
     approveUrl: string;
-    fingerprint: string;
   }>(gateway, "/__fleet/join/request", { hostname: hostLabel });
 
+  // Always compute the displayed fingerprint locally from the pinned CA.
+  const pinnedFingerprint = caFingerprint(gateway.ca);
   options.onPending?.({
     code: created.code,
     approveUrl: created.approveUrl,
-    fingerprint: created.fingerprint || gateway.fingerprint,
+    fingerprint: pinnedFingerprint,
     address: gateway.address,
     port: gateway.port,
     hostname: created.hostname,
@@ -413,7 +440,10 @@ export async function requestApprovalJoin(
       { status: "pending" | "denied" | "expired" } | { status: "approved"; invite: unknown }
     >(gateway, "/__fleet/join/poll", { pollToken: created.pollToken });
     if (result.status === "approved") {
-      return validateInvite(result.invite, { allowLoopback: options.allowLoopback });
+      return assertMatchesPinnedGateway(
+        validateInvite(result.invite, { allowLoopback: options.allowLoopback }),
+        gateway,
+      );
     }
     if (result.status === "denied") {
       throw new Error("The join request was denied on the gateway.");
@@ -428,7 +458,19 @@ export async function requestApprovalJoin(
   throw new Error("Timed out waiting for approval on the gateway.");
 }
 
-export function fetchInviteViaSsh(
+export function buildSshInviteArgs(target: string): string[] {
+  const trimmed = target.trim();
+  const hasControlOrSpace = [...trimmed].some((ch) => {
+    const code = ch.charCodeAt(0);
+    return code <= 32 || code === 127;
+  });
+  if (!trimmed || trimmed.startsWith("-") || hasControlOrSpace) {
+    throw new Error(`Invalid SSH target "${target}".`);
+  }
+  return ["--", trimmed, "fleet", "invite", "--stdout"];
+}
+
+export async function fetchInviteViaSsh(
   target: string,
   options: {
     allowLoopback?: boolean;
@@ -438,7 +480,7 @@ export function fetchInviteViaSsh(
   } = {},
 ): Promise<ValidatedInvite> {
   const command = options.sshCommand || "ssh";
-  const args = options.sshArgs || [target, "fleet", "invite", "--stdout"];
+  const args = options.sshArgs || buildSshInviteArgs(target);
   const timeoutMs = options.timeoutMs ?? 60_000;
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {

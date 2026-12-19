@@ -392,6 +392,16 @@ export class Peers {
 
   requestJoin(hostname: unknown, address?: string) {
     this.pruneJoinRequests();
+    const cleanAddress = address ? address.replace(/^::ffff:/, "") : undefined;
+    if (cleanAddress) {
+      const fromSameSource = [...this.joinRequests.entries()].filter(
+        ([, item]) => item.address === cleanAddress,
+      );
+      while (fromSameSource.length >= 3) {
+        const oldest = fromSameSource.shift();
+        if (oldest) this.joinRequests.delete(oldest[0]);
+      }
+    }
     if (this.joinRequests.size >= 20) {
       throw new Error("Too many pending join requests. Wait a few minutes.");
     }
@@ -403,7 +413,7 @@ export class Peers {
     this.joinRequests.set(key, {
       code,
       hostname: cleanHost,
-      address: address ? address.replace(/^::ffff:/, "") : undefined,
+      address: cleanAddress,
       expires,
       status: "pending",
       pollToken,
@@ -502,8 +512,21 @@ export class Peers {
     const old = peers.find((p) => p.id === peerId);
     let inviteKey: string | undefined;
     if (old) {
-      if (!sameSecret(token, old.token) || peerCa !== old.ca || !sameSecret(peerToken, old.token)) {
-        throw new Error("Fleet computer identity changed. Remove it and enroll again.");
+      const sameIdentity =
+        sameSecret(token, old.token) && peerCa === old.ca && sameSecret(peerToken, old.token);
+      if (!sameIdentity) {
+        const candidateKey = createHash("sha256")
+          .update(token || "")
+          .digest("hex");
+        const invites = read<Record<string, number>>(path.join(this.home, "node-invites.json"), {});
+        if (!invites[candidateKey] || invites[candidateKey] < Date.now()) {
+          throw new Error("Fleet computer identity changed. Remove it and enroll again.");
+        }
+        if (this.pending.has(candidateKey)) {
+          throw new Error("This invitation is already in use.");
+        }
+        inviteKey = candidateKey;
+        this.pending.set(inviteKey, true);
       }
     } else {
       inviteKey = createHash("sha256")
