@@ -19,7 +19,7 @@ Instructions for agents working on `extoci/fleet` (Fleet v2). App-level instruct
 
 ## Packages, Tooling & Checks
 
-Root (`@extoci/fleet`) and `web/` (`@extoci/fleet-web`, `fleet.extoci.lol`) are **separate packages with separate lockfiles**, not a Bun workspace. Both pin **Bun 1.4.5** (`packageManager`); run `bun install --frozen-lockfile` in whichever package you work on.
+Root (`@extoci/fleet`) and `web/` (`@extoci/fleet-web`, `fleet.extoci.lol`) are **separate packages with separate lockfiles**, not a Bun workspace. Both pin **Bun 1.5.0** (`packageManager`); run `bun install --frozen-lockfile` in whichever package you work on.
 
 ### Root package (`/`)
 
