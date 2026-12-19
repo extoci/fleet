@@ -1,6 +1,6 @@
 {
   "name": "@extoci/fleet",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Personal apps on your own computers, open from every device on your tailnet",
   "type": "module",
   "packageManager": "bun@1.5.0",
