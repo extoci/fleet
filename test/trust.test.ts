@@ -15,6 +15,7 @@ test("the trust wizard matches the device and never asks for a terminal", () => 
     const limited = trustPage({ ...params, limited: true });
     assert.match(limited, /First, download your Fleet's certificate/);
     assert.match(limited, /href="\/trust\/fleet\.\w+" data-go="2" download>/);
+    assert.match(limited, /Quit your browser completely and open it again/);
     assert.match(limited, /only works for addresses ending in \.fleet/);
     assert.doesNotMatch(limited, /terminal|powershell/i);
     assert.match(trustPage({ ...params, limited: false }), /isn't limited to \.fleet/);
