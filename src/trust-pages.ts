@@ -1,4 +1,4 @@
-import { escape, page } from "./pages.ts";
+import { BRAND_WORDMARK_SVG, escape, page } from "./pages.ts";
 
 export type TrustDevice = "mac" | "windows" | "ios" | "other";
 
@@ -170,6 +170,8 @@ export const trustPage = (params: {
 const DIALOG_CSS = `:host{all:initial;color-scheme:dark light}
 dialog{--bg:#090909;--fg:#f0f0f0;--muted:rgba(255,255,255,.64);--line:rgba(255,255,255,.2);--violet:#a873fa;box-sizing:border-box;width:min(520px,calc(100% - 32px));max-height:calc(100dvh - 32px);margin:auto;padding:32px;overflow-y:auto;border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;box-shadow:0 24px 80px rgba(0,0,0,.4)}
 dialog::backdrop{background:rgba(0,0,0,.4);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+header{margin:0 0 24px;padding:0 0 20px;border-bottom:1px solid var(--line)}
+svg{display:block;width:auto;height:32px}
 h2{margin:0 0 16px;font-family:"Fleet Pixel Square",sans-serif;font-size:clamp(26px,5vw,34px);font-weight:400;line-height:1.15;letter-spacing:-.02em}
 p{margin:0 0 12px;color:var(--muted)}
 div{display:flex;flex-wrap:wrap;align-items:center;gap:20px;margin-top:24px}
@@ -187,7 +189,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--violet);outline-off
  */
 export function trustDialog(userAgent: string | undefined, trustUrl: string): string {
   const { noun } = GUIDES[trustDevice(userAgent)];
-  const html = `<style>${DIALOG_CSS}</style><dialog role="alertdialog" aria-labelledby="t" aria-describedby="d"><h2 id="t">Was that warning screen annoying?</h2><p id="d">Sorry about that. Browsers only trust websites that certain companies vouch for. Your Fleet is private, so no company has ever heard of it.</p><p>You can tell your <span>${noun}</span> to trust your Fleet! You only have to do this once, and it'll work for all your Fleet apps.</p><div><a href="${escape(trustUrl)}" target="_blank" rel="noopener">Trust my Fleet</a><button type="button">Not now</button></div></dialog>`;
+  const html = `<style>${DIALOG_CSS}</style><dialog role="alertdialog" aria-labelledby="t" aria-describedby="d"><header>${BRAND_WORDMARK_SVG}</header><h2 id="t">Was that warning screen annoying?</h2><p id="d">Sorry about that. Browsers only trust websites that certain companies vouch for. Your Fleet is private, so no company has ever heard of it.</p><p>You can tell your <span>${noun}</span> to trust your Fleet! You only have to do this once, and it'll work for all your Fleet apps.</p><div><a href="${escape(trustUrl)}" target="_blank" rel="noopener">Trust my Fleet</a><button type="button">Not now</button></div></dialog>`;
   return `<script>(()=>{const host=document.createElement('fleet-trust');const root=host.attachShadow({mode:'open'});root.innerHTML=${JSON.stringify(html).replaceAll("<", "\\u003c")};
 if(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1)root.querySelector('span').textContent='iPad';
 new FontFace('Fleet Pixel Square',"url('/__fleet/assets/geist-pixel-square.woff2')").load().then(f=>document.fonts.add(f)).catch(()=>{});

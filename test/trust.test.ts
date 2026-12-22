@@ -57,6 +57,7 @@ test("an untrusted browser is asked once over its app and finishes the steps in 
   assert.doesNotMatch(trusted.first.text, /fleet-trust/);
   const asked = await open("1");
   assert.match(asked.first.text, /Was that warning screen annoying\?/);
+  assert.match(asked.first.text, /aria-label=\\"Fleet\\"/);
   assert.match(asked.first.text, /gate\.fleet[^"]*\/trust\?app=notes/);
   assert.match(String(asked.first.headers["set-cookie"]), /__Host-fleet-trust=1;.*Max-Age=0/);
   assert.doesNotMatch(asked.second.text, /fleet-trust/);
