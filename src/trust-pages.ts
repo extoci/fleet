@@ -55,14 +55,14 @@ const GUIDES: Record<TrustDevice, Guide> = {
       "Open <b>fleet.cer</b> from your Downloads.",
       "Change <b>Keychain</b> to <b>login</b>, then click <b>Add</b>.",
       "Click <b>login</b> on the left, search for <b>Fleet</b>, and double-click <b>Fleet private apps</b>.",
-      "Open <b>Trust</b> and choose <b>Always Trust</b>.",
+      "Click the small arrow next to <b>Trust</b>, then set <b>When using this certificate</b> to <b>Always Trust</b>.",
       "Close the window and approve with Touch ID or your password.",
     ],
     picture:
       picture("Step 2: Add Certificates", row("Keychain", "login ⌄", true)) +
       picture(
         "Step 4: Fleet private apps",
-        `${row("▾ Trust", "")}${row("When using this certificate", "Always Trust ⌄", true)}`,
+        `${row("▾ Trust", "Click the arrow to open")}${row("When using this certificate", "Always Trust ⌄", true)}`,
       ),
     undo: "delete Fleet private apps in Keychain Access",
   },
