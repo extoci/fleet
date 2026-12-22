@@ -49,27 +49,31 @@ const GUIDES: Record<TrustDevice, Guide> = {
     noun: "Mac",
     download: "Download certificate",
     file: "/trust/fleet.cer",
-    downloadHint:
-      "Then open it from your Downloads. If your Mac asks where to add it, choose login.",
+    downloadHint: "You'll open it in the next step.",
     title: "Now, tell your Mac to trust it.",
     steps: [
-      "In <b>Keychain Access</b>, double-click <b>Fleet private apps</b>.",
+      "Open <b>fleet.cer</b> from your Downloads.",
+      "Change <b>Keychain</b> to <b>login</b>, then click <b>Add</b>.",
+      "Click <b>login</b> on the left, search for <b>Fleet</b>, and double-click <b>Fleet private apps</b>.",
       "Open <b>Trust</b> and choose <b>Always Trust</b>.",
       "Close the window and approve with Touch ID or your password.",
     ],
-    picture: picture(
-      "Fleet private apps",
-      `${row("▾ Trust", "")}${row("When using this certificate", "Always Trust ⌄", true)}`,
-    ),
+    picture:
+      picture("Step 2: Add Certificates", row("Keychain", "login ⌄", true)) +
+      picture(
+        "Step 4: Fleet private apps",
+        `${row("▾ Trust", "")}${row("When using this certificate", "Always Trust ⌄", true)}`,
+      ),
     undo: "delete Fleet private apps in Keychain Access",
   },
   windows: {
     noun: "PC",
     download: "Download certificate",
     file: "/trust/fleet.cer",
-    downloadHint: "Then open it from your Downloads.",
+    downloadHint: "You'll open it in the next step.",
     title: "Now, tell your PC to trust it.",
     steps: [
+      "Open <b>fleet.cer</b> from your Downloads.",
       "Click <b>Install Certificate</b>, then choose <b>Current User</b>.",
       "Choose <b>Place all certificates in the following store</b>, then <b>Browse</b>.",
       "Pick <b>Trusted Root Certification Authorities</b> and finish. Choose <b>Yes</b> when Windows asks.",
@@ -160,7 +164,7 @@ export const trustPage = (params: {
   return page(
     "Trust my Fleet",
     `${TRUST_CSS}<div class="wiz-bars" aria-hidden="true"><span class="wiz-bar"></span><span class="wiz-bar"></span><span class="wiz-bar"></span></div>
-<section class="wiz-step" data-pane="1"><h1 tabindex="-1">First, download your Fleet's certificate.</h1><p>${guide.downloadHint}</p><div class="actions"><a class="button" href="${guide.file}" download>${guide.download}</a><button class="text-btn" type="button" data-go="2">Next &rarr;</button><a class="text-link" href="${next}">Not now</a></div><details class="trust-about" open><summary>What does this do?</summary><p>Think of it as an ID check. Every Fleet app shows your browser an ID, but your ${guide.noun} doesn't know who issued it, so you get a warning. This certificate tells your ${guide.noun} that the ID comes from your Fleet.</p><p>It doesn't let Fleet see your files, passwords, or browsing. ${reach}</p><p>Only do this for a Fleet that you or someone you trust set up. You can undo it anytime: ${guide.undo}.</p></details></section>
+<section class="wiz-step" data-pane="1"><h1 tabindex="-1">First, download your Fleet's certificate.</h1><p>${guide.downloadHint}</p><div class="actions"><a class="button" href="${guide.file}" data-go="2" download>${guide.download}</a><button class="text-btn" type="button" data-go="2">Next &rarr;</button><a class="text-link" href="${next}">Not now</a></div><details class="trust-about" open><summary>What does this do?</summary><p>Think of it as an ID check. Every Fleet app shows your browser an ID, but your ${guide.noun} doesn't know who issued it, so you get a warning. This certificate tells your ${guide.noun} that the ID comes from your Fleet.</p><p>It doesn't let Fleet see your files, passwords, or browsing. ${reach}</p><p>Only do this for a Fleet that you or someone you trust set up. You can undo it anytime: ${guide.undo}.</p></details></section>
 <section class="wiz-step" data-pane="2" hidden><h1 tabindex="-1">${guide.title}</h1><ol class="trust-steps">${guide.steps.map((step) => `<li><span>${step}</span></li>`).join("")}</ol>${guide.picture}<p class="trust-status" id="trust-status" role="status">This page will continue when it's done.</p><div class="actions"><button type="button" data-check>I've done this</button><button class="text-btn" type="button" data-go="1">&larr; Back</button></div></section>
 <section class="wiz-step" data-pane="3" hidden><h1 tabindex="-1">All set.</h1><p>Your ${guide.noun} trusts your Fleet. No more warning screens.</p><div class="actions"><a class="button" href="${next}">Continue</a></div></section>`,
     { script: trustScript(params.probeUrl) },
