@@ -154,13 +154,13 @@ export const trustPage = (params: {
 }): string => {
   const guide = GUIDES[params.device];
   const next = escape(params.continueUrl);
-  const allows = params.limited
-    ? "It lets your Fleet prove its own apps are real. It only works for addresses ending in .fleet, so it can't vouch for any other website."
-    : "It lets your Fleet prove its own apps are real. This Fleet's certificate isn't limited to .fleet addresses, so keep the computer running it secure.";
+  const reach = params.limited
+    ? "It only works for addresses ending in .fleet, so it changes nothing about other websites."
+    : "This Fleet's certificate isn't limited to .fleet addresses. If someone stole its private key, they could imitate other websites to you, so keep the computer running Fleet secure.";
   return page(
     "Trust my Fleet",
     `${TRUST_CSS}<div class="wiz-bars" aria-hidden="true"><span class="wiz-bar"></span><span class="wiz-bar"></span><span class="wiz-bar"></span></div>
-<section class="wiz-step" data-pane="1"><h1 tabindex="-1">First, download your Fleet's certificate.</h1><p>${guide.downloadHint}</p><div class="actions"><a class="button" href="${guide.file}" download>${guide.download}</a><button class="text-btn" type="button" data-go="2">Next &rarr;</button><a class="text-link" href="${next}">Not now</a></div><details class="trust-about" open><summary>What does this allow?</summary><p>${allows}</p><p>Only do this for a Fleet that you or someone you trust set up. To undo it, ${guide.undo}.</p></details></section>
+<section class="wiz-step" data-pane="1"><h1 tabindex="-1">First, download your Fleet's certificate.</h1><p>${guide.downloadHint}</p><div class="actions"><a class="button" href="${guide.file}" download>${guide.download}</a><button class="text-btn" type="button" data-go="2">Next &rarr;</button><a class="text-link" href="${next}">Not now</a></div><details class="trust-about" open><summary>What does this do?</summary><p>Think of it as an ID check. Every Fleet app shows your browser an ID, but your ${guide.noun} doesn't know who issued it, so you get a warning. This certificate tells your ${guide.noun} that the ID comes from your Fleet.</p><p>It doesn't let Fleet see your files, passwords, or browsing. ${reach}</p><p>Only do this for a Fleet that you or someone you trust set up. You can undo it anytime: ${guide.undo}.</p></details></section>
 <section class="wiz-step" data-pane="2" hidden><h1 tabindex="-1">${guide.title}</h1><ol class="trust-steps">${guide.steps.map((step) => `<li><span>${step}</span></li>`).join("")}</ol>${guide.picture}<p class="trust-status" id="trust-status" role="status">This page will continue when it's done.</p><div class="actions"><button type="button" data-check>I've done this</button><button class="text-btn" type="button" data-go="1">&larr; Back</button></div></section>
 <section class="wiz-step" data-pane="3" hidden><h1 tabindex="-1">All set.</h1><p>Your ${guide.noun} trusts your Fleet. No more warning screens.</p><div class="actions"><a class="button" href="${next}">Continue</a></div></section>`,
     { script: trustScript(params.probeUrl) },
