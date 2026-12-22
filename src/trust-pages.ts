@@ -22,7 +22,7 @@ return fetch(${JSON.stringify(url)}+'?'+Date.now(),{mode:'no-cors',cache:'no-sto
 const fleetLater=()=>{try{return localStorage.getItem('fleet-trust-later')==='1'}catch{return false}};`;
 
 export const loginTrustScript = (url: string): string =>
-  `(()=>{${trustProbe(url)}if(!fleetLater())fleetTrusted().then(ok=>{if(ok===false)document.getElementById('trust-needed').value='1'})})();`;
+  `(()=>{${trustProbe(url)}const f=document.getElementById('trust-needed');if(!f.value&&!fleetLater())fleetTrusted().then(ok=>{if(ok===false)f.value='1'});f.form.addEventListener('submit',()=>{if(f.value)try{localStorage.setItem('fleet-trust-later','1')}catch{}})})();`;
 
 export const homeTrustScript = (url: string): string =>
   `(()=>{${trustProbe(url)}fleetTrusted().then(ok=>{if(ok===false)document.getElementById('trust-link').hidden=false})})();`;
@@ -131,17 +131,17 @@ const TRUST_CSS = `<style>
 const trustScript = (url: string): string => `(()=>{${trustProbe(url)}
 const q=new URL(location.href);
 if(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1&&!q.searchParams.has('device')){q.searchParams.set('device','ios');location.replace(q);return}
-const panes=[...document.querySelectorAll('[data-pane]')],bars=[...document.querySelectorAll('.wiz-bar')],bar=document.querySelector('.wiz-bars'),status=document.getElementById('trust-status');
-let step=0,busy=false;
-const show=n=>{step=n;panes.forEach((el,i)=>{el.hidden=i!==n});bar.hidden=n===0;bars.forEach((b,i)=>{b.dataset.state=i+1===n?'active':i+1<n?'done':'todo'});
-if(n)try{sessionStorage.setItem('fleet-trust-step',n)}catch{}panes[n].querySelector('h1').focus({preventScroll:true})};
+const panes=[...document.querySelectorAll('[data-pane]')],bars=[...document.querySelectorAll('.wiz-bar')],status=document.getElementById('trust-status');
+let step=1,busy=false;
+const show=n=>{step=n;panes.forEach((el,i)=>{el.hidden=i+1!==n});bars.forEach((b,i)=>{b.dataset.state=i+1===n?'active':i+1<n?'done':'todo'});
+try{sessionStorage.setItem('fleet-trust-step',n)}catch{}panes[n-1].querySelector('h1').focus({preventScroll:true})};
 const check=async manual=>{if(busy)return;busy=true;const ok=await fleetTrusted();busy=false;
 if(ok){try{localStorage.removeItem('fleet-trust-later')}catch{}if(step!==3)show(3)}
 else if(manual)status.textContent=ok===null?"Fleet didn't answer. Check that Tailscale is connected.":"Not yet. If you've finished these steps, quit your browser completely and open Gate again."};
-document.addEventListener('click',e=>{const t=e.target.closest('[data-go],[data-check],[data-later]');if(!t)return;
-if(t.dataset.go)show(Number(t.dataset.go));else if('check' in t.dataset)check(true);else try{localStorage.setItem('fleet-trust-later','1')}catch{}});
-let saved=0;try{saved=Number(sessionStorage.getItem('fleet-trust-step'))||0}catch{}
-if(saved===1||saved===2)show(saved);
+document.addEventListener('click',e=>{const t=e.target.closest('[data-go],[data-check]');if(!t)return;
+if(t.dataset.go)show(Number(t.dataset.go));else check(true)});
+let saved=1;try{saved=Number(sessionStorage.getItem('fleet-trust-step'))}catch{}
+show(saved===2?2:1);
 check(false);setInterval(()=>{if(step===2&&!document.hidden)check(false)},2500);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&step<3)check(false)});
 })();`;
@@ -159,11 +159,38 @@ export const trustPage = (params: {
     : "It lets your Fleet prove its own apps are real. This Fleet's certificate isn't limited to .fleet addresses, so keep the computer running it secure.";
   return page(
     "Trust my Fleet",
-    `${TRUST_CSS}<div class="wiz-bars" hidden aria-hidden="true"><span class="wiz-bar"></span><span class="wiz-bar"></span><span class="wiz-bar"></span></div>
-<section class="wiz-step" data-pane="0"><h1 tabindex="-1">Was that warning screen annoying?</h1><p>Sorry about that. Browsers only trust websites that certain companies vouch for. Your Fleet is private, so no company has ever heard of it.</p><p>You can tell your ${guide.noun} to trust your Fleet! You only have to do this once, and it'll work for all your Fleet apps.</p><div class="actions"><button type="button" data-go="1">Trust my Fleet</button><a class="text-link" data-later href="${next}">Not now</a></div></section>
-<section class="wiz-step" data-pane="1" hidden><h1 tabindex="-1">First, download your Fleet's certificate.</h1><p>${guide.downloadHint}</p><div class="actions"><a class="button" href="${guide.file}" download>${guide.download}</a><button class="text-btn" type="button" data-go="2">Next &rarr;</button></div><details class="trust-about" open><summary>What does this allow?</summary><p>${allows}</p><p>Only do this for a Fleet that you or someone you trust set up. To undo it, ${guide.undo}.</p></details></section>
+    `${TRUST_CSS}<div class="wiz-bars" aria-hidden="true"><span class="wiz-bar"></span><span class="wiz-bar"></span><span class="wiz-bar"></span></div>
+<section class="wiz-step" data-pane="1"><h1 tabindex="-1">First, download your Fleet's certificate.</h1><p>${guide.downloadHint}</p><div class="actions"><a class="button" href="${guide.file}" download>${guide.download}</a><button class="text-btn" type="button" data-go="2">Next &rarr;</button><a class="text-link" href="${next}">Not now</a></div><details class="trust-about" open><summary>What does this allow?</summary><p>${allows}</p><p>Only do this for a Fleet that you or someone you trust set up. To undo it, ${guide.undo}.</p></details></section>
 <section class="wiz-step" data-pane="2" hidden><h1 tabindex="-1">${guide.title}</h1><ol class="trust-steps">${guide.steps.map((step) => `<li><span>${step}</span></li>`).join("")}</ol>${guide.picture}<p class="trust-status" id="trust-status" role="status">This page will continue when it's done.</p><div class="actions"><button type="button" data-check>I've done this</button><button class="text-btn" type="button" data-go="1">&larr; Back</button></div></section>
 <section class="wiz-step" data-pane="3" hidden><h1 tabindex="-1">All set.</h1><p>Your ${guide.noun} trusts your Fleet. No more warning screens.</p><div class="actions"><a class="button" href="${next}">Continue</a></div></section>`,
     { script: trustScript(params.probeUrl) },
   );
 };
+
+const DIALOG_CSS = `:host{all:initial;color-scheme:dark light}
+dialog{--bg:#090909;--fg:#f0f0f0;--muted:rgba(255,255,255,.64);--line:rgba(255,255,255,.2);--violet:#a873fa;box-sizing:border-box;width:min(520px,calc(100% - 32px));max-height:calc(100dvh - 32px);margin:auto;padding:32px;overflow-y:auto;border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;box-shadow:0 24px 80px rgba(0,0,0,.4)}
+dialog::backdrop{background:rgba(0,0,0,.4);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+h2{margin:0 0 16px;font-family:"Fleet Pixel Square",sans-serif;font-size:clamp(26px,5vw,34px);font-weight:400;line-height:1.15;letter-spacing:-.02em}
+p{margin:0 0 12px;color:var(--muted)}
+div{display:flex;flex-wrap:wrap;align-items:center;gap:20px;margin-top:24px}
+a,button{display:inline-flex;align-items:center;height:44px;border-radius:8px;font:inherit;cursor:pointer}
+a{padding:0 20px;background:var(--fg);color:var(--bg);font-weight:500;text-decoration:none}
+button{padding:0 4px;border:0;background:none;color:var(--muted)}
+a:hover{opacity:.88}button:hover{color:var(--fg)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--violet);outline-offset:3px}
+@media(prefers-color-scheme:light){dialog{--bg:#fafafa;--fg:#0a0a0a;--muted:rgba(10,10,10,.64);--line:rgba(10,10,10,.2);--violet:#6d3fd1}}
+@media(max-width:480px){dialog{padding:24px 20px}}`;
+
+/**
+ * Shown once over the page a browser lands on after signing in without trust.
+ * A shadow root keeps app styles and Fleet styles apart.
+ */
+export function trustDialog(userAgent: string | undefined, trustUrl: string): string {
+  const { noun } = GUIDES[trustDevice(userAgent)];
+  const html = `<style>${DIALOG_CSS}</style><dialog role="alertdialog" aria-labelledby="t" aria-describedby="d"><h2 id="t">Was that warning screen annoying?</h2><p id="d">Sorry about that. Browsers only trust websites that certain companies vouch for. Your Fleet is private, so no company has ever heard of it.</p><p>You can tell your <span>${noun}</span> to trust your Fleet! You only have to do this once, and it'll work for all your Fleet apps.</p><div><a href="${escape(trustUrl)}" target="_blank" rel="noopener">Trust my Fleet</a><button type="button">Not now</button></div></dialog>`;
+  return `<script>(()=>{const host=document.createElement('fleet-trust');const root=host.attachShadow({mode:'open'});root.innerHTML=${JSON.stringify(html).replaceAll("<", "\\u003c")};
+if(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1)root.querySelector('span').textContent='iPad';
+new FontFace('Fleet Pixel Square',"url('/__fleet/assets/geist-pixel-square.woff2')").load().then(f=>document.fonts.add(f)).catch(()=>{});
+document.documentElement.append(host);const d=root.querySelector('dialog');d.addEventListener('close',()=>host.remove());
+root.querySelector('a').addEventListener('click',()=>setTimeout(()=>d.close()));root.querySelector('button').addEventListener('click',()=>d.close());d.showModal()})();</script>`;
+}

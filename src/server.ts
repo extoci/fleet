@@ -32,7 +32,13 @@ import {
   unavailablePage,
   wakePage,
 } from "./pages.ts";
-import { homeTrustScript, loginTrustScript, trustDevice, trustPage } from "./trust-pages.ts";
+import {
+  homeTrustScript,
+  loginTrustScript,
+  trustDevice,
+  trustDialog,
+  trustPage,
+} from "./trust-pages.ts";
 import { caFingerprint, type PeerAppView, Peers, peerRequest } from "./peers.ts";
 import { turnOffPhoneRoute } from "./platform.ts";
 import { type AppSummary, type LocalAppState, Runtime } from "./runtime.ts";
@@ -79,7 +85,7 @@ function send(
   status: number,
   data: string | Buffer | Readable | undefined,
   type = "text/html; charset=utf-8",
-  headers: Record<string, string | number> = {},
+  headers: Record<string, string | number | string[]> = {},
 ): Promise<void> | void {
   response.writeHead(status, {
     "Content-Type": type,
@@ -263,7 +269,7 @@ export function encodings(header = ""): Set<string> {
 const json = (res: ServerResponse, status: number, data: unknown) =>
   send(res, status, JSON.stringify(data), "application/json");
 
-const redirect = (res: ServerResponse, target: string, cookie?: string) =>
+const redirect = (res: ServerResponse, target: string, cookie?: string | string[]) =>
   send(res, 303, "", "text/plain", {
     Location: target,
     ...(cookie ? { "Set-Cookie": cookie } : {}),
@@ -459,6 +465,12 @@ export async function start(home: string, options: StartOptions = {}) {
   let httpsPort = config.httpsPort ?? 443;
 
   const trustCheckHost = "trust-check.fleet";
+  // Set only after a code sign-in from a browser that doesn't trust Fleet yet,
+  // and cleared by the first page that shows the question.
+  const trustNotice = "__Host-fleet-trust=1; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax";
+  const hasTrustNotice = (request: IncomingMessage) =>
+    /(?:^|;\s*)__Host-fleet-trust=1(?:;|$)/.test(request.headers.cookie || "");
+  const clearTrustNotice = { "Set-Cookie": trustNotice.replace("Max-Age=300", "Max-Age=0") };
   const originFor = (name: string) =>
     `https://${name}.fleet${httpsPort === 443 ? "" : `:${httpsPort}`}`;
 
@@ -687,7 +699,10 @@ export async function start(home: string, options: StartOptions = {}) {
               loginPage(
                 destination,
                 "That code is invalid, expired, or has been used. Run fleet gate for a new code.",
-                { script: loginTrustScript(`${originFor("trust-check")}/`) },
+                {
+                  script: loginTrustScript(`${originFor("trust-check")}/`),
+                  trustNeeded: form.get("trust") === "1",
+                },
                 gateNext,
               ),
             );
@@ -699,8 +714,8 @@ export async function start(home: string, options: StartOptions = {}) {
           if (gateNext) loginQuery.set("next", gateNext);
           redirect(
             response,
-            `${form.get("trust") === "1" ? "/trust" : "/__fleet/login"}${loginQuery.size ? `?${loginQuery.toString()}` : ""}`,
-            session.cookie,
+            loginQuery.size ? `/__fleet/login?${loginQuery.toString()}` : "/__fleet/login",
+            form.get("trust") === "1" ? [session.cookie, trustNotice] : session.cookie,
           );
           return;
         }
@@ -715,7 +730,8 @@ export async function start(home: string, options: StartOptions = {}) {
           }
           redirect(
             response,
-            `${originFor(destination)}/__fleet/claim?ticket=${encodeURIComponent(gate.ticket(`${destination}.fleet`))}`,
+            `${originFor(destination)}/__fleet/claim?ticket=${encodeURIComponent(gate.ticket(`${destination}.fleet`))}${hasTrustNotice(request) ? "&trust=1" : ""}`,
+            hasTrustNotice(request) ? clearTrustNotice["Set-Cookie"] : undefined,
           );
           return;
         }
@@ -770,11 +786,10 @@ export async function start(home: string, options: StartOptions = {}) {
           );
           return;
         }
-        redirect(
-          response,
-          isGate ? `/__fleet/login?app=${encodeURIComponent(destination)}` : "/",
+        redirect(response, isGate ? `/__fleet/login?app=${encodeURIComponent(destination)}` : "/", [
           gate.session(host, request.headers["user-agent"]).cookie,
-        );
+          ...(!isGate && url.searchParams.get("trust") === "1" ? [trustNotice] : []),
+        ]);
         return;
       }
       if (!gate.authorized(request, host)) {
@@ -972,14 +987,18 @@ export async function start(home: string, options: StartOptions = {}) {
           return;
         }
         const pendingJoins = config!.mode !== "node" ? peers.pendingJoins() : [];
+        const notice = url.pathname === "/" && hasTrustNotice(request);
         send(
           response,
           200,
           homePage(apps, {
             pendingJoins,
+            overlay: notice ? trustDialog(request.headers["user-agent"], "/trust") : "",
             trustLink: true,
             script: homeTrustScript(`${originFor("trust-check")}/`),
           }),
+          undefined,
+          notice ? clearTrustNotice : {},
         );
         return;
       }
@@ -1286,13 +1305,22 @@ export async function start(home: string, options: StartOptions = {}) {
         );
         return;
       }
+      const notice = hasTrustNotice(request);
+      const trustQuestion = notice
+        ? trustDialog(
+            request.headers["user-agent"],
+            `${originFor("gate")}/trust?app=${encodeURIComponent(app.name)}`,
+          )
+        : "";
       const hasCss = isPeerApp(app)
         ? app.hasCss
         : Boolean(app.buildDir && appAsset(app, path.join(app.buildDir, "app.css")));
       send(
         response,
         200,
-        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${appHead(app)}${hasCss ? `<link rel="stylesheet" href="/app.css?v=${app.revision}">` : ""}</head><body><div id="app"></div>${clientErrorReporter}<script type="module" src="/app.js?v=${app.revision}"></script><script>const revision=${JSON.stringify(app.revision)};const events=new EventSource('/__fleet/events');window.__fleet={revision,events};events.onmessage=e=>{const state=JSON.parse(e.data);if(state.revision&&state.revision!==revision)location.reload()};</script></body></html>`,
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${appHead(app)}${hasCss ? `<link rel="stylesheet" href="/app.css?v=${app.revision}">` : ""}</head><body><div id="app"></div>${clientErrorReporter}<script type="module" src="/app.js?v=${app.revision}"></script><script>const revision=${JSON.stringify(app.revision)};const events=new EventSource('/__fleet/events');window.__fleet={revision,events};events.onmessage=e=>{const state=JSON.parse(e.data);if(state.revision&&state.revision!==revision)location.reload()};</script>${trustQuestion}</body></html>`,
+        undefined,
+        notice ? clearTrustNotice : {},
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

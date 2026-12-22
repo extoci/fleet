@@ -34,6 +34,8 @@ export interface PageOptions {
   script?: string;
   pendingJoins?: PendingJoinBannerItem[];
   trustLink?: boolean;
+  overlay?: string;
+  trustNeeded?: boolean;
 }
 
 const FAVICON_SVG =
@@ -284,7 +286,7 @@ export function page(
   const headScript = options.showPrivacyToggle ? PRIVACY_BLUR_HEAD_SCRIPT : "";
   const script = `${options.showPrivacyToggle ? PRIVACY_BLUR_SCRIPT : ""}${options.script || ""}`;
   const bodyClass = options.centered ? ' class="centered-body"' : "";
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin"><meta name="theme-color" content="#090909" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)"><link rel="icon" type="image/svg+xml" href="${FAVICON_URI}"><title>${escape(title)} · Fleet</title><style>${css}</style>${headScript}</head><body${bodyClass}><main>${renderTopbar(options)}${body}</main>${script ? `<script>${script}</script>` : ""}</body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin"><meta name="theme-color" content="#090909" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)"><link rel="icon" type="image/svg+xml" href="${FAVICON_URI}"><title>${escape(title)} · Fleet</title><style>${css}</style>${headScript}</head><body${bodyClass}><main>${renderTopbar(options)}${body}</main>${options.overlay || ""}${script ? `<script>${script}</script>` : ""}</body></html>`;
 }
 
 function renderAppRow(app: GateAppView): string {
@@ -333,7 +335,7 @@ export const loginPage = (
   const action = query.size ? `/__fleet/login?${query.toString()}` : "/__fleet/login";
   return page(
     "Fleet Gate",
-    `<h1><code class="app-code">${escape(target)}</code> needs you to log in first.</h1><p>Run <code>fleet gate</code> on the machine that runs Fleet to get your device code.</p>${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}<form class="login-form" method="post" action="${action}"><input type="hidden" id="trust-needed" name="trust"><input id="code" class="code-input" name="code" aria-label="Device code" placeholder="A1B2 C3D4 E5F6" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" autofocus required maxlength="32"><div class="actions"><button class="button" type="submit">Connect device</button></div></form>`,
+    `<h1><code class="app-code">${escape(target)}</code> needs you to log in first.</h1><p>Run <code>fleet gate</code> on the machine that runs Fleet to get your device code.</p>${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}<form class="login-form" method="post" action="${action}"><input type="hidden" id="trust-needed" name="trust"${options.trustNeeded ? ' value="1"' : ""}><input id="code" class="code-input" name="code" aria-label="Device code" placeholder="A1B2 C3D4 E5F6" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" autofocus required maxlength="32"><div class="actions"><button class="button" type="submit">Connect device</button></div></form>`,
     options,
   );
 };
