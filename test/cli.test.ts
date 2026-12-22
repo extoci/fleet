@@ -10,6 +10,7 @@ import {
   formatAppList,
   formatDoctor,
   formatGateCode,
+  formatPhoneSetup,
   formatHelp,
   formatInit,
   formatInspect,
@@ -382,4 +383,8 @@ test("CLI UI omits ANSI escapes when color is disabled and renders truecolor wor
 
   assert.match(formatInit("notes", "/tmp/notes", { color: false }), /Created notes/);
   assert.match(formatGateCode("ABCD-1234", { color: false }), /ABCD-1234/);
+  const url = "https://gateway.example.ts.net:8444/s/abcdefghijkl";
+  const phone = { qr: "", url, code: "ABCD" };
+  assert.ok(formatPhoneSetup(phone, { color: false }).split("\n").includes(url));
+  assert.ok(formatPhoneSetup(phone, { color: true }).includes(`\x1b]8;;${url}\x1b\\`));
 });

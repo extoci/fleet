@@ -633,9 +633,16 @@ test("the phone setup delivers only the profile, signs in at gate.fleet/phone, a
   assert.equal(gateFont.headers["content-type"], "font/woff2");
   assert.match(String(gateFont.headers["cache-control"]), /immutable/);
   assert.equal(
-    (await fetch(`http://127.0.0.1:${daemon.adminPort}/setup/wrong/fleet.mobileconfig`)).status,
+    (await fetch(`http://127.0.0.1:${daemon.adminPort}/s/wrong/fleet.mobileconfig`)).status,
     403,
   );
+  assert.match(daemon.setupPath, /^\/s\/[\w-]{12}$/);
+  for (const route of ["/", daemon.setupPath.slice(0, -3), "/setup/old-style-link"]) {
+    const broken = await fetch(`http://127.0.0.1:${daemon.adminPort}${route}`);
+    assert.equal(broken.status, 403);
+    assert.match(await broken.text(), /This setup link <span>didn't work/);
+  }
+  assert.equal((await fetch(`http://127.0.0.1:${daemon.adminPort}/rpc`)).status, 403);
   assert.equal(phoneOffCalls, 0);
   const url = new URL(link);
   const claim = await request(daemon, ca, "gate.fleet", url.pathname + url.search);

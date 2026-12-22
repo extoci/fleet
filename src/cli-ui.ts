@@ -805,7 +805,10 @@ export function formatPhoneSetup(
     "",
     indentedQr,
     "",
-    `  ${s.dim("Setup URL")}     ${s.violet(params.url)}`,
+    `  ${s.dim("Or open this link on it:")}`,
+    // A terminal hyperlink keeps the whole address tappable when it wraps.
+    color ? `\x1b]8;;${params.url}\x1b\\${s.violet(params.url)}\x1b]8;;\x1b\\` : params.url,
+    "",
     `  ${s.dim("Device code")}   ${s.pill(params.code)}`,
     "",
     `  ${s.dim("1.")} Install the Fleet profile in ${s.text("Settings › General › VPN & Device Management")}`,

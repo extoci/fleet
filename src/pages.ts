@@ -379,6 +379,12 @@ export const phoneSetupPage = (params: {
     },
   );
 
+export const setupLinkPage = (): string =>
+  page(
+    "Setup link",
+    `<h1>This setup link <span>didn't work.</span></h1><p>It may have expired, been used already, or been cut off when you opened it.</p><p>Run <code>fleet phone</code> on the computer that runs Fleet to get a new one.</p>`,
+  );
+
 export const phoneConnectedPage = (params: {
   apps: GateAppView[];
   routeClosed: boolean;
