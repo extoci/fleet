@@ -170,7 +170,7 @@ export const trustPage = (params: {
 const DIALOG_CSS = `:host{all:initial;color-scheme:dark light}
 dialog{--bg:#090909;--fg:#f0f0f0;--muted:rgba(255,255,255,.64);--line:rgba(255,255,255,.2);--violet:#a873fa;box-sizing:border-box;width:min(520px,calc(100% - 32px));max-height:calc(100dvh - 32px);margin:auto;padding:32px;overflow-y:auto;border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;box-shadow:0 24px 80px rgba(0,0,0,.4)}
 dialog::backdrop{background:rgba(0,0,0,.4);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
-header{margin:0 0 24px;padding:0 0 20px;border-bottom:1px solid var(--line)}
+header{margin:0 0 24px}
 svg{display:block;width:auto;height:32px}
 h2{margin:0 0 16px;font-family:"Fleet Pixel Square",sans-serif;font-size:clamp(26px,5vw,34px);font-weight:400;line-height:1.15;letter-spacing:-.02em}
 p{margin:0 0 12px;color:var(--muted)}
