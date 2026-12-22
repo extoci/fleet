@@ -323,6 +323,7 @@ const HELP_GROUPS: HelpGroup[] = [
     title: "Devices & Access",
     items: [
       ["fleet setup --install", "Set up this computer and start Fleet at boot"],
+      ["fleet setup --new-certificate", "Replace Fleet's certificate and private key"],
       ["fleet gate", "Create a device sign-in code"],
       ["fleet gate sessions", "List signed-in browser sessions"],
       ["fleet gate revoke ID", "Revoke one signed-in browser session"],
@@ -810,6 +811,21 @@ export function formatPhoneSetup(
     `  ${s.dim("1.")} Install the Fleet profile in ${s.text("Settings › General › VPN & Device Management")}`,
     `  ${s.dim("2.")} Trust Fleet in ${s.text("General › About › Certificate Trust Settings")}`,
     `  ${s.dim("3.")} Tap ${s.text("Open Fleet")} to sign in at ${s.violet("https://gate.fleet/phone")} ${s.dim("(setup link closes automatically)")}`,
+  ].join("\n");
+}
+
+export function formatNewCertificate(opts: UiOptions = {}): string {
+  const color = opts.color ?? supportsColor();
+  const s = makeStyle(color);
+  return [
+    brandHeader("new certificate", { color }),
+    "",
+    "  Fleet will replace its certificate and delete the old private key.",
+    "  Your apps, data, and sign-ins stay the same. Fleet restarts briefly.",
+    "",
+    `  ${s.text("Every phone and computer that trusts Fleet needs to trust it again.")}`,
+    `  ${s.muted("Until then, it will show a warning screen.")}`,
+    "",
   ].join("\n");
 }
 

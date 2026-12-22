@@ -19,7 +19,7 @@ During `fleet setup`, your gateway creates a unique root certificate authority s
 
 Each registered app gets a short-lived leaf certificate for its exact hostname (never a wildcard). The iPhone `.mobileconfig` profile contains **only** the public root certificate — never the signing key and never any device management payload.
 
-Roots created by current Fleet versions carry a name constraint, so they can only vouch for `.fleet` addresses. Installations set up earlier keep their original, unconstrained root.
+Roots created by current Fleet versions carry a name constraint, so they can only vouch for `.fleet` addresses. Installations set up earlier keep their original, unconstrained root until you run `fleet setup --new-certificate` on the gateway. Afterwards, trust the new root on each device and remove the old one.
 
 Because trusting a root CA is a system-wide decision, only trust a root from a gateway you own, protect `~/.fleet/v2`, and remove the profile if you retire the gateway.
 

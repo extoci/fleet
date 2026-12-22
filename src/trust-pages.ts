@@ -156,7 +156,7 @@ export const trustPage = (params: {
   const next = escape(params.continueUrl);
   const reach = params.limited
     ? "It only works for addresses ending in .fleet, so it changes nothing about other websites."
-    : "This Fleet's certificate isn't limited to .fleet addresses. If someone stole its private key, they could imitate other websites to you, so keep the computer running Fleet secure.";
+    : "This Fleet's certificate isn't limited to .fleet addresses. If someone stole its private key, they could imitate other websites to you, so keep the computer running Fleet secure. Running fleet setup --new-certificate there fixes this.";
   return page(
     "Trust my Fleet",
     `${TRUST_CSS}<div class="wiz-bars" aria-hidden="true"><span class="wiz-bar"></span><span class="wiz-bar"></span><span class="wiz-bar"></span></div>
