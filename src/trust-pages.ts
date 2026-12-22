@@ -169,7 +169,7 @@ export const trustPage = (params: {
 
 const DIALOG_CSS = `:host{all:initial;color-scheme:dark light}
 dialog{--bg:#090909;--fg:#f0f0f0;--muted:rgba(255,255,255,.64);--line:rgba(255,255,255,.2);--violet:#a873fa;box-sizing:border-box;width:min(520px,calc(100% - 32px));max-height:calc(100dvh - 32px);margin:auto;padding:32px;overflow-y:auto;border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;box-shadow:0 24px 80px rgba(0,0,0,.4)}
-dialog::backdrop{background:rgba(0,0,0,.4);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+dialog::backdrop{background:rgba(255,255,255,.1);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 header{margin:0 0 24px}
 svg{display:block;width:auto;height:32px}
 h2{margin:0 0 16px;font-family:"Fleet Pixel Square",sans-serif;font-size:clamp(26px,5vw,34px);font-weight:400;line-height:1.15;letter-spacing:-.02em}
@@ -180,7 +180,7 @@ a{padding:0 20px;background:var(--fg);color:var(--bg);font-weight:500;text-decor
 button{padding:0 4px;border:0;background:none;color:var(--muted)}
 a:hover{opacity:.88}button:hover{color:var(--fg)}
 a:focus-visible,button:focus-visible{outline:2px solid var(--violet);outline-offset:3px}
-@media(prefers-color-scheme:light){dialog{--bg:#fafafa;--fg:#0a0a0a;--muted:rgba(10,10,10,.64);--line:rgba(10,10,10,.2);--violet:#6d3fd1}}
+@media(prefers-color-scheme:light){dialog{--bg:#fafafa;--fg:#0a0a0a;--muted:rgba(10,10,10,.64);--line:rgba(10,10,10,.2);--violet:#6d3fd1}dialog::backdrop{background:rgba(0,0,0,.16)}}
 @media(max-width:480px){dialog{padding:24px 20px}}`;
 
 /**
