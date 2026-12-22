@@ -37,6 +37,7 @@ import {
   loginTrustScript,
   trustDevice,
   trustDialog,
+  trustNoun,
   trustPage,
 } from "./trust-pages.ts";
 import { caFingerprint, type PeerAppView, Peers, peerRequest } from "./peers.ts";
@@ -994,7 +995,7 @@ export async function start(home: string, options: StartOptions = {}) {
           homePage(apps, {
             pendingJoins,
             overlay: notice ? trustDialog(request.headers["user-agent"], "/trust") : "",
-            trustLink: true,
+            trustNoun: trustNoun(request.headers["user-agent"]),
             script: homeTrustScript(`${originFor("trust-check")}/`),
           }),
           undefined,

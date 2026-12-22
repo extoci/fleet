@@ -84,5 +84,5 @@ test("an untrusted browser is asked once over its app and finishes the steps in 
 
   const home = await request(daemon, ca, "gate.fleet", "/", { cookie });
   assert.equal(home.status, 200);
-  assert.match(home.text, /id="trust-link"[^>]*hidden/);
+  assert.match(home.text, /id="trust-line" hidden>/);
 });

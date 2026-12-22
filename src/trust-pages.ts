@@ -25,7 +25,7 @@ export const loginTrustScript = (url: string): string =>
   `(()=>{${trustProbe(url)}const f=document.getElementById('trust-needed');if(!f.value&&!fleetLater())fleetTrusted().then(ok=>{if(ok===false)f.value='1'});f.form.addEventListener('submit',()=>{if(f.value)try{localStorage.setItem('fleet-trust-later','1')}catch{}})})();`;
 
 export const homeTrustScript = (url: string): string =>
-  `(()=>{${trustProbe(url)}fleetTrusted().then(ok=>{if(ok===false)document.getElementById('trust-link').hidden=false})})();`;
+  `(()=>{${trustProbe(url)}const line=document.getElementById('trust-line');if(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1)line.querySelector('span').textContent='iPad';fleetTrusted().then(ok=>{if(ok===false)line.hidden=false})})();`;
 
 interface Guide {
   noun: string;
@@ -183,12 +183,14 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--violet);outline-off
 @media(prefers-color-scheme:light){dialog{--bg:#fafafa;--fg:#0a0a0a;--muted:rgba(10,10,10,.64);--line:rgba(10,10,10,.2);--violet:#6d3fd1}dialog::backdrop{background:rgba(0,0,0,.16)}}
 @media(max-width:480px){dialog{padding:24px 20px}}`;
 
+export const trustNoun = (userAgent?: string): string => GUIDES[trustDevice(userAgent)].noun;
+
 /**
  * Shown once over the page a browser lands on after signing in without trust.
  * A shadow root keeps app styles and Fleet styles apart.
  */
 export function trustDialog(userAgent: string | undefined, trustUrl: string): string {
-  const { noun } = GUIDES[trustDevice(userAgent)];
+  const noun = trustNoun(userAgent);
   const html = `<style>${DIALOG_CSS}</style><dialog role="alertdialog" aria-labelledby="t" aria-describedby="d"><header>${BRAND_WORDMARK_SVG}</header><h2 id="t">Was that warning screen annoying?</h2><p id="d">Sorry about that. Browsers only trust websites that certain companies vouch for. Your Fleet is private, so no company has ever heard of it.</p><p>You can tell your <span>${noun}</span> to trust your Fleet! You only have to do this once, and it'll work for all your Fleet apps.</p><div><a href="${escape(trustUrl)}" target="_blank" rel="noopener">Trust my Fleet</a><button type="button">Not now</button></div></dialog>`;
   return `<script>(()=>{const host=document.createElement('fleet-trust');const root=host.attachShadow({mode:'open'});root.innerHTML=${JSON.stringify(html).replaceAll("<", "\\u003c")};
 if(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1)root.querySelector('span').textContent='iPad';
