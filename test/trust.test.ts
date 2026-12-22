@@ -14,6 +14,8 @@ test("the trust wizard matches the device and never asks for a terminal", () => 
     const params = { device, continueUrl: "/", probeUrl: "https://trust-check.fleet/" };
     const limited = trustPage({ ...params, limited: true });
     assert.match(limited, /First, download your Fleet's certificate/);
+    assert.match(limited, /href="\/trust\/fleet\.\w+" data-go="2" download>/);
+    assert.match(limited, /Quit your browser completely and open it again/);
     assert.match(limited, /only works for addresses ending in \.fleet/);
     assert.doesNotMatch(limited, /terminal|powershell/i);
     assert.match(trustPage({ ...params, limited: false }), /isn't limited to \.fleet/);
@@ -84,5 +86,5 @@ test("an untrusted browser is asked once over its app and finishes the steps in 
 
   const home = await request(daemon, ca, "gate.fleet", "/", { cookie });
   assert.equal(home.status, 200);
-  assert.match(home.text, /id="trust-link"[^>]*hidden/);
+  assert.match(home.text, /id="trust-line" hidden>/);
 });

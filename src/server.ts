@@ -1,4 +1,4 @@
-import { randomUUID, X509Certificate } from "node:crypto";
+import { randomBytes, randomUUID, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type net from "node:net";
@@ -28,6 +28,7 @@ import {
   offlinePage,
   phoneConnectedPage,
   phoneSetupPage,
+  setupLinkPage,
   servicePage,
   unavailablePage,
   wakePage,
@@ -37,12 +38,13 @@ import {
   loginTrustScript,
   trustDevice,
   trustDialog,
+  trustNoun,
   trustPage,
 } from "./trust-pages.ts";
 import { caFingerprint, type PeerAppView, Peers, peerRequest } from "./peers.ts";
 import { turnOffPhoneRoute } from "./platform.ts";
 import { type AppSummary, type LocalAppState, Runtime } from "./runtime.ts";
-import { acquire, type FleetConfig, hostname, read, readAliases, secret, write } from "./state.ts";
+import { acquire, type FleetConfig, hostname, read, readAliases, write } from "./state.ts";
 
 class BodyLimitError extends Error {}
 
@@ -460,7 +462,10 @@ export async function start(home: string, options: StartOptions = {}) {
   const phoneTickets = new Set<string>();
   let phoneRouteClosed = true;
   let closed = false;
-  let setupToken: string | null = secret();
+  // Short enough to survive a narrow terminal. 72 random bits, valid for 15
+  // minutes and reachable only over the tailnet.
+  const setupSecret = () => randomBytes(9).toString("base64url");
+  let setupToken: string | null = setupSecret();
   let setupExpires = Date.now() + 900_000;
   let httpsPort = config.httpsPort ?? 443;
 
@@ -994,7 +999,7 @@ export async function start(home: string, options: StartOptions = {}) {
           homePage(apps, {
             pendingJoins,
             overlay: notice ? trustDialog(request.headers["user-agent"], "/trust") : "",
-            trustLink: true,
+            trustNoun: trustNoun(request.headers["user-agent"]),
             script: homeTrustScript(`${originFor("trust-check")}/`),
           }),
           undefined,
@@ -1343,7 +1348,7 @@ export async function start(home: string, options: StartOptions = {}) {
       }
       if (
         setupToken &&
-        url.pathname === `/setup/${setupToken}` &&
+        url.pathname === `/s/${setupToken}` &&
         Date.now() < setupExpires &&
         request.method === "GET"
       ) {
@@ -1353,16 +1358,16 @@ export async function start(home: string, options: StartOptions = {}) {
           response,
           200,
           phoneSetupPage({
-            profileUrl: `/setup/${setupToken}/fleet.mobileconfig`,
+            profileUrl: `/s/${setupToken}/fleet.mobileconfig`,
             openUrl: `${originFor("gate")}/phone?ticket=${ticket}`,
-            fontUrl: `/setup/${setupToken}/geist-pixel-square.woff2`,
+            fontUrl: `/s/${setupToken}/geist-pixel-square.woff2`,
           }),
         );
         return;
       }
       if (
         setupToken &&
-        url.pathname === `/setup/${setupToken}/geist-pixel-square.woff2` &&
+        url.pathname === `/s/${setupToken}/geist-pixel-square.woff2` &&
         Date.now() < setupExpires &&
         (request.method === "GET" || request.method === "HEAD")
       ) {
@@ -1379,13 +1384,22 @@ export async function start(home: string, options: StartOptions = {}) {
       }
       if (
         setupToken &&
-        url.pathname === `/setup/${setupToken}/fleet.mobileconfig` &&
+        url.pathname === `/s/${setupToken}/fleet.mobileconfig` &&
         Date.now() < setupExpires &&
         request.method === "GET"
       ) {
         send(response, 200, mobileProfile(home), "application/x-apple-aspen-config", {
           "Content-Disposition": 'attachment; filename="fleet.mobileconfig"',
         });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === FONT_ROUTE) {
+        const font = headingFont();
+        send(response, font ? 200 : 404, font ?? "", "font/woff2");
+        return;
+      }
+      if (request.method === "GET" && /^\/(?:$|s(?:\/|$)|setup(?:\/|$))/.test(url.pathname)) {
+        send(response, 403, setupLinkPage());
         return;
       }
       if (!sameSecret(request.headers.authorization, `Bearer ${config!.adminToken}`)) {
@@ -1475,10 +1489,10 @@ export async function start(home: string, options: StartOptions = {}) {
       if (method === "setup") {
         phoneTickets.clear();
         phoneRouteClosed = true;
-        setupToken = secret();
+        setupToken = setupSecret();
         setupExpires = Date.now() + 900_000;
         json(response, 200, {
-          path: `/setup/${setupToken}`,
+          path: `/s/${setupToken}`,
           expires: setupExpires,
         });
         return;
@@ -1657,7 +1671,7 @@ export async function start(home: string, options: StartOptions = {}) {
       pid: process.pid,
       httpsPort,
       adminPort,
-      setupPath: `/setup/${setupToken}`,
+      setupPath: `/s/${setupToken}`,
       started: new Date().toISOString(),
     };
     write(path.join(home, "running.json"), running);

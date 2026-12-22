@@ -25,7 +25,7 @@ export const loginTrustScript = (url: string): string =>
   `(()=>{${trustProbe(url)}const f=document.getElementById('trust-needed');if(!f.value&&!fleetLater())fleetTrusted().then(ok=>{if(ok===false)f.value='1'});f.form.addEventListener('submit',()=>{if(f.value)try{localStorage.setItem('fleet-trust-later','1')}catch{}})})();`;
 
 export const homeTrustScript = (url: string): string =>
-  `(()=>{${trustProbe(url)}fleetTrusted().then(ok=>{if(ok===false)document.getElementById('trust-link').hidden=false})})();`;
+  `(()=>{${trustProbe(url)}const line=document.getElementById('trust-line');if(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1)line.querySelector('span').textContent='iPad';fleetTrusted().then(ok=>{if(ok===false)line.hidden=false})})();`;
 
 interface Guide {
   noun: string;
@@ -49,27 +49,31 @@ const GUIDES: Record<TrustDevice, Guide> = {
     noun: "Mac",
     download: "Download certificate",
     file: "/trust/fleet.cer",
-    downloadHint:
-      "Then open it from your Downloads. If your Mac asks where to add it, choose login.",
+    downloadHint: "You'll open it in the next step.",
     title: "Now, tell your Mac to trust it.",
     steps: [
-      "In <b>Keychain Access</b>, double-click <b>Fleet private apps</b>.",
-      "Open <b>Trust</b> and choose <b>Always Trust</b>.",
+      "Open <b>fleet.cer</b> from your Downloads.",
+      "Change <b>Keychain</b> to <b>login</b>, then click <b>Add</b>.",
+      "Click <b>login</b> on the left, search for <b>Fleet</b>, and double-click <b>Fleet private apps</b>.",
+      "Click the small arrow next to <b>Trust</b>, then set <b>When using this certificate</b> to <b>Always Trust</b>.",
       "Close the window and approve with Touch ID or your password.",
     ],
-    picture: picture(
-      "Fleet private apps",
-      `${row("▾ Trust", "")}${row("When using this certificate", "Always Trust ⌄", true)}`,
-    ),
+    picture:
+      picture("Step 2: Add Certificates", row("Keychain", "login ⌄", true)) +
+      picture(
+        "Step 4: Fleet private apps",
+        `${row("▾ Trust", "Click the arrow to open")}${row("When using this certificate", "Always Trust ⌄", true)}`,
+      ),
     undo: "delete Fleet private apps in Keychain Access",
   },
   windows: {
     noun: "PC",
     download: "Download certificate",
     file: "/trust/fleet.cer",
-    downloadHint: "Then open it from your Downloads.",
+    downloadHint: "You'll open it in the next step.",
     title: "Now, tell your PC to trust it.",
     steps: [
+      "Open <b>fleet.cer</b> from your Downloads.",
       "Click <b>Install Certificate</b>, then choose <b>Current User</b>.",
       "Choose <b>Place all certificates in the following store</b>, then <b>Browse</b>.",
       "Pick <b>Trusted Root Certification Authorities</b> and finish. Choose <b>Yes</b> when Windows asks.",
@@ -160,9 +164,9 @@ export const trustPage = (params: {
   return page(
     "Trust my Fleet",
     `${TRUST_CSS}<div class="wiz-bars" aria-hidden="true"><span class="wiz-bar"></span><span class="wiz-bar"></span><span class="wiz-bar"></span></div>
-<section class="wiz-step" data-pane="1"><h1 tabindex="-1">First, download your Fleet's certificate.</h1><p>${guide.downloadHint}</p><div class="actions"><a class="button" href="${guide.file}" download>${guide.download}</a><button class="text-btn" type="button" data-go="2">Next &rarr;</button><a class="text-link" href="${next}">Not now</a></div><details class="trust-about" open><summary>What does this do?</summary><p>Think of it as an ID check. Every Fleet app shows your browser an ID, but your ${guide.noun} doesn't know who issued it, so you get a warning. This certificate tells your ${guide.noun} that the ID comes from your Fleet.</p><p>It doesn't let Fleet see your files, passwords, or browsing. ${reach}</p><p>Only do this for a Fleet that you or someone you trust set up. You can undo it anytime: ${guide.undo}.</p></details></section>
+<section class="wiz-step" data-pane="1"><h1 tabindex="-1">First, download your Fleet's certificate.</h1><p>${guide.downloadHint}</p><div class="actions"><a class="button" href="${guide.file}" data-go="2" download>${guide.download}</a><button class="text-btn" type="button" data-go="2">Next &rarr;</button><a class="text-link" href="${next}">Not now</a></div><details class="trust-about" open><summary>What does this do?</summary><p>Think of it as an ID check. Every Fleet app shows your browser an ID, but your ${guide.noun} doesn't know who issued it, so you get a warning. This certificate tells your ${guide.noun} that the ID comes from your Fleet.</p><p>It doesn't let Fleet see your files, passwords, or browsing. ${reach}</p><p>Only do this for a Fleet that you or someone you trust set up. You can undo it anytime: ${guide.undo}.</p></details></section>
 <section class="wiz-step" data-pane="2" hidden><h1 tabindex="-1">${guide.title}</h1><ol class="trust-steps">${guide.steps.map((step) => `<li><span>${step}</span></li>`).join("")}</ol>${guide.picture}<p class="trust-status" id="trust-status" role="status">This page will continue when it's done.</p><div class="actions"><button type="button" data-check>I've done this</button><button class="text-btn" type="button" data-go="1">&larr; Back</button></div></section>
-<section class="wiz-step" data-pane="3" hidden><h1 tabindex="-1">All set.</h1><p>Your ${guide.noun} trusts your Fleet. No more warning screens.</p><div class="actions"><a class="button" href="${next}">Continue</a></div></section>`,
+<section class="wiz-step" data-pane="3" hidden><h1 tabindex="-1">All set.</h1><p>Your ${guide.noun} trusts your Fleet. No more warning screens.</p><p>Still see "Not secure"? Quit your browser completely and open it again.</p><div class="actions"><a class="button" href="${next}">Continue</a></div></section>`,
     { script: trustScript(params.probeUrl) },
   );
 };
@@ -183,12 +187,14 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--violet);outline-off
 @media(prefers-color-scheme:light){dialog{--bg:#fafafa;--fg:#0a0a0a;--muted:rgba(10,10,10,.64);--line:rgba(10,10,10,.2);--violet:#6d3fd1}dialog::backdrop{background:rgba(0,0,0,.16)}}
 @media(max-width:480px){dialog{padding:24px 20px}}`;
 
+export const trustNoun = (userAgent?: string): string => GUIDES[trustDevice(userAgent)].noun;
+
 /**
  * Shown once over the page a browser lands on after signing in without trust.
  * A shadow root keeps app styles and Fleet styles apart.
  */
 export function trustDialog(userAgent: string | undefined, trustUrl: string): string {
-  const { noun } = GUIDES[trustDevice(userAgent)];
+  const noun = trustNoun(userAgent);
   const html = `<style>${DIALOG_CSS}</style><dialog role="alertdialog" aria-labelledby="t" aria-describedby="d"><header>${BRAND_WORDMARK_SVG}</header><h2 id="t">Was that warning screen annoying?</h2><p id="d">Sorry about that. Browsers only trust websites that certain companies vouch for. Your Fleet is private, so no company has ever heard of it.</p><p>You can tell your <span>${noun}</span> to trust your Fleet! You only have to do this once, and it'll work for all your Fleet apps.</p><div><a href="${escape(trustUrl)}" target="_blank" rel="noopener">Trust my Fleet</a><button type="button">Not now</button></div></dialog>`;
   return `<script>(()=>{const host=document.createElement('fleet-trust');const root=host.attachShadow({mode:'open'});root.innerHTML=${JSON.stringify(html).replaceAll("<", "\\u003c")};
 if(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1)root.querySelector('span').textContent='iPad';

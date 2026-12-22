@@ -33,7 +33,7 @@ DNS resolution and certificate trust are separate steps:
 
 - **On iPhone**, installing the profile isn't enough — you must also enable **Fleet private apps** in **Settings → General → About → Certificate Trust Settings**.
 - **After reinstalling or resetting `~/.fleet/v2`**, your gateway generates a new root CA, so previously enrolled devices need the updated root certificate.
-- **On a Mac or PC that only opens your apps**, you don't need to install Fleet. The first visit shows a warning because the device doesn't know your Fleet yet. Continue only if the address is your own `.fleet` app and Tailscale is connected, sign in, then choose **Trust my Fleet** and follow the steps for your device. You can also open **Trust my Fleet** later from `https://gate.fleet`.
+- **On a Mac or PC that only opens your apps**, you don't need to install Fleet. The first visit shows a warning because the device doesn't know your Fleet yet. Continue only if the address is your own `.fleet` app and Tailscale is connected, sign in, then choose **Trust my Fleet** and follow the steps for your device. You can also choose **Fix warning screens** later at `https://gate.fleet`.
 - **On a computer that runs Fleet**, re-run `fleet setup --install`. **On iPhone**, `fleet phone` avoids the warning entirely.
 
 ## Gate asks me to sign in again

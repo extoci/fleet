@@ -33,7 +33,8 @@ export interface PageOptions {
   fontUrl?: string;
   script?: string;
   pendingJoins?: PendingJoinBannerItem[];
-  trustLink?: boolean;
+  /** What to call the device in the line shown while it doesn't trust Fleet. */
+  trustNoun?: string;
   overlay?: string;
   trustNeeded?: boolean;
 }
@@ -353,7 +354,7 @@ function renderPendingJoins(joins: PendingJoinBannerItem[] | undefined): string 
 export const homePage = (apps: GateAppView[], options: PageOptions = {}): string =>
   page(
     "Your apps",
-    `<h1>Welcome back.</h1>${renderPendingJoins(options.pendingJoins)}${renderAppList(apps)}${options.trustLink ? '<a id="trust-link" class="text-link" href="/trust" style="margin-top:20px" hidden>Trust my Fleet</a>' : ""}`,
+    `<h1>Welcome back.</h1>${options.trustNoun ? `<p id="trust-line" hidden>Your <span>${escape(options.trustNoun)}</span> doesn't trust your Fleet yet. <a href="/trust" style="color:var(--fg)">Fix warning screens</a></p>` : ""}${renderPendingJoins(options.pendingJoins)}${renderAppList(apps)}`,
     {
       brandHref: "/",
       showLogout: true,
@@ -376,6 +377,12 @@ export const phoneSetupPage = (params: {
       fontUrl: params.fontUrl,
       script: PHONE_WIZARD_SCRIPT,
     },
+  );
+
+export const setupLinkPage = (): string =>
+  page(
+    "Setup link",
+    `<h1>This setup link <span>didn't work.</span></h1><p>It may have expired, been used already, or been cut off when you opened it.</p><p>Run <code>fleet phone</code> on the computer that runs Fleet to get a new one.</p>`,
   );
 
 export const phoneConnectedPage = (params: {
