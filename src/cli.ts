@@ -25,6 +25,7 @@ import {
   formatInspect,
   formatJoinCode,
   formatJoinPending,
+  formatNewCertificate,
   formatNotice,
   formatPeerList,
   formatPhoneSetup,
@@ -75,6 +76,8 @@ const { values, positionals } = parseArgs({
     noopen: { type: "boolean" },
     home: { type: "string" },
     join: { type: "string" },
+    "new-certificate": { type: "boolean" },
+    yes: { type: "boolean", short: "y" },
   },
 });
 
@@ -418,6 +421,45 @@ async function main(): Promise<void> {
               ? `Updated Fleet from ${result.previous} to ${result.version}.`
               : `Fleet ${result.version} is up to date.`,
             hint,
+          ),
+    );
+    return;
+  }
+  if (command === "setup" && values["new-certificate"]) {
+    const { install, installedService, untrustRoot } = await import("./platform.ts");
+    const { rotateAuthority, rotationPlan, verifyGate } = await import("./rotate.ts");
+    rotationPlan(home, installedService);
+    if (!values.yes) {
+      if (values.json || !process.stdin.isTTY) {
+        throw new Error("Pass --yes to replace the certificate without a prompt.");
+      }
+      console.log(formatNewCertificate());
+      const { createInterface } = await import("node:readline/promises");
+      const prompt = createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await prompt.question("  Continue? [y/N] ");
+      prompt.close();
+      if (!/^y(?:es)?$/i.test(answer.trim())) {
+        out(formatNotice("info", "Nothing changed."));
+        return;
+      }
+    }
+    const result = await rotateAuthority(home, {
+      service: installedService,
+      install: (state, config) =>
+        install(state, config, undefined, { quietStdout: Boolean(values.json) }),
+      untrust: untrustRoot,
+      verify: verifyGate,
+    });
+    if (result.warning) process.stderr.write(`${result.warning}\n`);
+    out(
+      values.json
+        ? { rotated: true, restarted: result.managed }
+        : formatNotice(
+            "ok",
+            "Fleet has a new certificate that only works for .fleet addresses.",
+            result.managed
+              ? "Run fleet phone for your iPhone. On other devices, open https://gate.fleet and choose Trust my Fleet."
+              : "Run fleet setup --install to trust it on this computer.",
           ),
     );
     return;

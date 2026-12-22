@@ -13,6 +13,7 @@ Run `fleet --help` to see the summary in your terminal, or pass `--json` to comm
 fleet setup --install
 fleet setup --join computer-invite.json --install
 fleet setup --local
+fleet setup --new-certificate
 fleet daemon
 fleet doctor
 fleet --version
@@ -20,6 +21,7 @@ fleet --help
 ```
 
 - `fleet setup --install` prepares certificates, system trust, and background startup on your gateway.
+- `fleet setup --new-certificate` replaces your gateway's root certificate, deletes the old private key, and restarts Fleet. Apps, data, and sign-ins stay the same, but every device must trust the new root. Pass `--yes` to skip the confirmation.
 - `fleet setup --join FILE --install` enrolls a secondary checkout computer using a gateway invitation.
 - `fleet setup --local` configures Fleet on `127.0.0.1` without Tailscale for local testing.
 - `fleet daemon` runs Fleet in the foreground (don't run it alongside the installed background service).

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
-import { leaf } from "../src/certificates.ts";
+import { authority, leaf, limitedToFleet } from "../src/certificates.ts";
 
 function keyMatches(certPem: string, keyPem: string): boolean {
   const certKey = new X509Certificate(certPem).publicKey.export({ format: "jwk" }) as JsonWebKey;
@@ -29,6 +29,16 @@ test("leaf certificates replace a mismatched keypair and keep the app DNS name",
     assert.notEqual(healed.key, first.key);
     assert.ok(keyMatches(healed.cert, healed.key));
     assert.match(new X509Certificate(healed.cert).subjectAltName || "", /DNS:notes\.fleet/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("new roots can only vouch for .fleet names", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-cert-test-"));
+  try {
+    assert.equal(limitedToFleet(authority(home).pem), true);
+    assert.equal(limitedToFleet(leaf(home, "notes.fleet").cert), false);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

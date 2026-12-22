@@ -841,6 +841,26 @@ Start-ScheduledTask -InputObject $task
   }
 }
 
+/** Removes trust for one exact Fleet root from this computer. */
+export function untrustRoot(certFile: string): void {
+  const sha1 = new X509Certificate(fs.readFileSync(certFile)).fingerprint.replace(/:/g, "");
+  if (process.platform === "win32") {
+    prompted("certutil.exe", ["-user", "-delstore", "Root", sha1], {
+      stdio: ["inherit", "ignore", "inherit"],
+    });
+  } else if (process.platform === "darwin") {
+    try {
+      sudo(["security", "remove-trusted-cert", "-d", certFile]);
+    } catch {
+      // Certificate may already be untrusted.
+    }
+    sudo(["security", "delete-certificate", "-Z", sha1, "/Library/Keychains/System.keychain"]);
+  } else {
+    // Setup already replaced the single system copy, so only browsers keep the old root.
+    browserRoot({ certFile }, true);
+  }
+}
+
 export function uninstall(home: string): void {
   if (process.platform === "win32") {
     try {

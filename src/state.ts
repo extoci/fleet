@@ -117,10 +117,10 @@ export function configuration(home = root()): FleetConfig | null {
 export function validateName(name: string): string {
   if (
     !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name) ||
-    ["gate", "setup", "www"].includes(name)
+    ["gate", "setup", "trust-check", "www"].includes(name)
   ) {
     throw new Error(
-      "Use a name with lowercase letters, digits, and interior hyphens. gate, setup, and www are reserved.",
+      "Use a name with lowercase letters, digits, and interior hyphens. gate, setup, trust-check, and www are reserved.",
     );
   }
   return name;
