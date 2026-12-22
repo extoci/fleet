@@ -33,6 +33,7 @@ export interface PageOptions {
   fontUrl?: string;
   script?: string;
   pendingJoins?: PendingJoinBannerItem[];
+  trustLink?: boolean;
 }
 
 const FAVICON_SVG =
@@ -173,6 +174,8 @@ html[data-blur-pii="1"] [data-pii]{filter:blur(4px);-webkit-user-select:none;use
 .wiz-bar[data-state="done"]{background:var(--violet);opacity:.45}
 .wiz-bar[data-state="active"]{background:var(--violet);opacity:1}
 .wiz-bar:hover{opacity:.85}
+.wiz-bars[hidden],.text-link[hidden]{display:none}
+.wiz-step h1:focus{outline:none}
 .wiz-step{display:flex;flex-direction:column;align-items:flex-start}
 .wiz-step[hidden]{display:none}
 .wiz-step h1{font-size:clamp(28px,5.2vw,42px);margin-bottom:18px}
@@ -330,7 +333,7 @@ export const loginPage = (
   const action = query.size ? `/__fleet/login?${query.toString()}` : "/__fleet/login";
   return page(
     "Fleet Gate",
-    `<h1><code class="app-code">${escape(target)}</code> needs you to log in first.</h1><p>Run <code>fleet gate</code> on the machine that runs Fleet to get your device code.</p>${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}<form class="login-form" method="post" action="${action}"><input id="code" class="code-input" name="code" aria-label="Device code" placeholder="A1B2 C3D4 E5F6" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" autofocus required maxlength="32"><div class="actions"><button class="button" type="submit">Connect device</button></div></form>`,
+    `<h1><code class="app-code">${escape(target)}</code> needs you to log in first.</h1><p>Run <code>fleet gate</code> on the machine that runs Fleet to get your device code.</p>${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}<form class="login-form" method="post" action="${action}"><input type="hidden" id="trust-needed" name="trust"><input id="code" class="code-input" name="code" aria-label="Device code" placeholder="A1B2 C3D4 E5F6" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" autofocus required maxlength="32"><div class="actions"><button class="button" type="submit">Connect device</button></div></form>`,
     options,
   );
 };
@@ -348,7 +351,7 @@ function renderPendingJoins(joins: PendingJoinBannerItem[] | undefined): string 
 export const homePage = (apps: GateAppView[], options: PageOptions = {}): string =>
   page(
     "Your apps",
-    `<h1>Welcome back.</h1>${renderPendingJoins(options.pendingJoins)}${renderAppList(apps)}`,
+    `<h1>Welcome back.</h1>${renderPendingJoins(options.pendingJoins)}${renderAppList(apps)}${options.trustLink ? '<a id="trust-link" class="text-link" href="/trust" style="margin-top:20px" hidden>Trust my Fleet</a>' : ""}`,
     {
       brandHref: "/",
       showLogout: true,

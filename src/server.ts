@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type net from "node:net";
@@ -8,7 +8,7 @@ import { pipeline } from "node:stream/promises";
 import tls, { type TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
 import type { OperationKind } from "./app-definition.ts";
-import { authority, leaf, mobileProfile } from "./certificates.ts";
+import { authority, leaf, limitedToFleet, mobileProfile } from "./certificates.ts";
 import { type DnsServer, startDNS } from "./dns.ts";
 import {
   type EventMeta,
@@ -32,6 +32,7 @@ import {
   unavailablePage,
   wakePage,
 } from "./pages.ts";
+import { homeTrustScript, loginTrustScript, trustDevice, trustPage } from "./trust-pages.ts";
 import { caFingerprint, type PeerAppView, Peers, peerRequest } from "./peers.ts";
 import { turnOffPhoneRoute } from "./platform.ts";
 import { type AppSummary, type LocalAppState, Runtime } from "./runtime.ts";
@@ -457,6 +458,7 @@ export async function start(home: string, options: StartOptions = {}) {
   let setupExpires = Date.now() + 900_000;
   let httpsPort = config.httpsPort ?? 443;
 
+  const trustCheckHost = "trust-check.fleet";
   const originFor = (name: string) =>
     `https://${name}.fleet${httpsPort === 443 ? "" : `:${httpsPort}`}`;
 
@@ -469,7 +471,10 @@ export async function start(home: string, options: StartOptions = {}) {
   }
 
   function known(name: string): boolean {
-    return name.endsWith(".fleet") && (name === "gate.fleet" || routeExists(name.slice(0, -6)));
+    return (
+      name.endsWith(".fleet") &&
+      (name === "gate.fleet" || name === trustCheckHost || routeExists(name.slice(0, -6)))
+    );
   }
 
   function permitClientError(id: string): boolean {
@@ -494,6 +499,10 @@ export async function start(home: string, options: StartOptions = {}) {
       const servername = typeof rawServername === "string" ? rawServername.toLowerCase() : "";
       if (!host.endsWith(".fleet") || host !== servername) {
         send(response, 421, "Unknown Fleet app.", "text/plain");
+        return;
+      }
+      if (host === trustCheckHost && !routeExists("trust-check")) {
+        send(response, 204, undefined, "text/plain");
         return;
       }
       const isGate = host === "gate.fleet";
@@ -678,7 +687,7 @@ export async function start(home: string, options: StartOptions = {}) {
               loginPage(
                 destination,
                 "That code is invalid, expired, or has been used. Run fleet gate for a new code.",
-                {},
+                { script: loginTrustScript(`${originFor("trust-check")}/`) },
                 gateNext,
               ),
             );
@@ -690,7 +699,7 @@ export async function start(home: string, options: StartOptions = {}) {
           if (gateNext) loginQuery.set("next", gateNext);
           redirect(
             response,
-            loginQuery.size ? `/__fleet/login?${loginQuery.toString()}` : "/__fleet/login",
+            `${form.get("trust") === "1" ? "/trust" : "/__fleet/login"}${loginQuery.size ? `?${loginQuery.toString()}` : ""}`,
             session.cookie,
           );
           return;
@@ -710,7 +719,16 @@ export async function start(home: string, options: StartOptions = {}) {
           );
           return;
         }
-        send(response, 200, loginPage(destination, "", {}, gateNext));
+        send(
+          response,
+          200,
+          loginPage(
+            destination,
+            "",
+            { script: loginTrustScript(`${originFor("trust-check")}/`) },
+            gateNext,
+          ),
+        );
         return;
       }
       if (isGate && url.pathname === "/phone" && request.method === "GET") {
@@ -905,6 +923,38 @@ export async function start(home: string, options: StartOptions = {}) {
           json(response, 405, { error: "Method not allowed." });
           return;
         }
+        if (url.pathname === "/trust") {
+          const query = new URLSearchParams();
+          if (destination) query.set("app", destination);
+          if (gateNext) query.set("next", gateNext);
+          send(
+            response,
+            200,
+            trustPage({
+              device: trustDevice(request.headers["user-agent"], url.searchParams.get("device")),
+              continueUrl: query.size ? `/__fleet/login?${query.toString()}` : "/",
+              probeUrl: `${originFor("trust-check")}/`,
+              limited: limitedToFleet(authority(home).pem),
+            }),
+          );
+          return;
+        }
+        if (url.pathname === "/trust/fleet.cer") {
+          send(
+            response,
+            200,
+            new X509Certificate(authority(home).pem).raw,
+            "application/pkix-cert",
+            { "Content-Disposition": 'attachment; filename="fleet.cer"' },
+          );
+          return;
+        }
+        if (url.pathname === "/trust/fleet.mobileconfig") {
+          send(response, 200, mobileProfile(home), "application/x-apple-aspen-config", {
+            "Content-Disposition": 'attachment; filename="fleet.mobileconfig"',
+          });
+          return;
+        }
         const apps: GateAppView[] = appList().map((a) => ({
           name: a.name,
           url: originFor(a.name),
@@ -922,7 +972,15 @@ export async function start(home: string, options: StartOptions = {}) {
           return;
         }
         const pendingJoins = config!.mode !== "node" ? peers.pendingJoins() : [];
-        send(response, 200, homePage(apps, { pendingJoins }));
+        send(
+          response,
+          200,
+          homePage(apps, {
+            pendingJoins,
+            trustLink: true,
+            script: homeTrustScript(`${originFor("trust-check")}/`),
+          }),
+        );
         return;
       }
       if (!app) {
@@ -1549,6 +1607,7 @@ export async function start(home: string, options: StartOptions = {}) {
             names: () =>
               new Set([
                 "gate.fleet",
+                trustCheckHost,
                 ...appList().map((app) => `${app.name}.fleet`),
                 ...aliases().map((alias) => `${alias.name}.fleet`),
               ]),

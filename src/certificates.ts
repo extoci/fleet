@@ -19,6 +19,22 @@ function forgeModule(): typeof forge {
   return (forgeCache ??= createRequire(import.meta.url)("node-forge") as typeof forge);
 }
 
+// RFC 5280 name constraints: permit DNS names under .fleet and exclude every
+// IPv4 and IPv6 address, so a leaked root key cannot vouch for other sites.
+const NAME_CONSTRAINTS = Buffer.concat([
+  Buffer.from("303da00930078205", "hex"),
+  Buffer.from("fleet"),
+  Buffer.from("a130300a8708", "hex"),
+  Buffer.alloc(8),
+  Buffer.from("30228720", "hex"),
+  Buffer.alloc(32),
+]);
+
+/** Installs created before name constraints keep their original, unlimited root. */
+export function limitedToFleet(pem: string): boolean {
+  return new X509Certificate(pem).raw.includes(NAME_CONSTRAINTS);
+}
+
 const serial = (): string => `01${randomBytes(15).toString("hex")}`;
 
 function makeCertificate(publicKey: forge.pki.rsa.PublicKey, cn: string, days: number) {
@@ -62,6 +78,7 @@ export function authority(home: string): Authority {
       },
       { name: "keyUsage", keyCertSign: true, cRLSign: true, critical: true },
       { name: "subjectKeyIdentifier" },
+      { id: "2.5.29.30", critical: true, value: NAME_CONSTRAINTS.toString("latin1") },
     ]);
     cert.sign(keys.privateKey, forgeModule().md.sha256.create());
     write(keyFile, forgeModule().pki.privateKeyToPem(keys.privateKey));
