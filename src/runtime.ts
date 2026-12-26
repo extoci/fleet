@@ -166,6 +166,8 @@ export interface LocalAppState extends RegisteredApp {
   warming: Promise<Worker> | null;
   generation: number;
   dataVersion: number;
+  // Highest version on disk. Versions up to it need no further write.
+  dataVersionReserved: number;
   dirty: boolean;
   revision?: string;
   buildDir: string | null;
@@ -219,6 +221,7 @@ const jobRetryCapMs = 15 * 60_000;
 const buildRetryBaseMs = 2_000;
 const buildRetryCapMs = 60_000;
 const maxBuildRetries = 5;
+const dataVersionBlock = 1_000;
 
 function jobRetryDelay(failures: number): number {
   return Math.min(jobRetryBaseMs * 2 ** Math.max(0, failures - 1), jobRetryCapMs);
@@ -304,6 +307,10 @@ export class Runtime {
           path.join(this.home, "builds", app.id, "current.json"),
           null,
         );
+        const reserved =
+          readShared<Record<string, number>>(path.join(this.home, "data-versions.json"), {})[
+            app.id
+          ] || 0;
         const state: LocalAppState = {
           ...app,
           worker: null,
@@ -313,10 +320,8 @@ export class Runtime {
           building: null,
           warming: null,
           generation: 0,
-          dataVersion:
-            readShared<Record<string, number>>(path.join(this.home, "data-versions.json"), {})[
-              app.id
-            ] || 0,
+          dataVersion: reserved,
+          dataVersionReserved: reserved,
           dirty: true,
           revision: last?.revision,
           buildDir: last ? path.join(this.home, "builds", app.id, last.revision) : null,
@@ -416,11 +421,18 @@ export class Runtime {
 
   dataChanged(app: LocalAppState): void {
     app.dataVersion++;
-    const file = path.join(this.home, "data-versions.json");
-    write(file, {
-      ...readShared<Record<string, number>>(file, {}),
-      [app.id]: app.dataVersion,
-    });
+    // This runs before the caller gets its reply, so do not write a file for
+    // every commit. Reserve a block of versions and start after it on the next
+    // run. Versions may skip ahead after a restart or crash, but never repeat.
+    if (app.dataVersion > app.dataVersionReserved) {
+      const file = path.join(this.home, "data-versions.json");
+      const reserved = app.dataVersion + dataVersionBlock;
+      write(file, {
+        ...readShared<Record<string, number>>(file, {}),
+        [app.id]: reserved,
+      });
+      app.dataVersionReserved = reserved;
+    }
     for (const listener of this.dataListeners) listener(app);
   }
 

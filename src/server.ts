@@ -308,15 +308,24 @@ function listenNet(server: net.Server, port: number, host: string): Promise<numb
 // Bun's node:https fast path does not invoke SNICallback, whereas node:tls
 // invokes SNICallback per connection. Feeding secure sockets into an http.Server
 // gives identical per-app certificate selection across Bun and Node.
-function createTlsHttpServer(
+// Past maxIdle open sockets, connections close after each response so idle
+// browsers cannot hold an unbounded number of them.
+export function createTlsHttpServer(
   tlsOptions: tls.TlsOptions,
   handler: (request: IncomingMessage, response: ServerResponse) => void,
-  timeouts: { requestTimeout?: number; headersTimeout?: number } = {},
+  timeouts: { requestTimeout?: number; headersTimeout?: number; keepAliveTimeout?: number } = {},
+  maxIdle = 256,
 ) {
   const sockets = new Set<net.Socket>();
-  const httpServer = http.createServer(handler);
+  const httpServer = http.createServer((request, response) => {
+    if (sockets.size > maxIdle) response.setHeader("Connection", "close");
+    handler(request, response);
+  });
   if (timeouts.requestTimeout !== undefined) httpServer.requestTimeout = timeouts.requestTimeout;
   if (timeouts.headersTimeout !== undefined) httpServer.headersTimeout = timeouts.headersTimeout;
+  if (timeouts.keepAliveTimeout !== undefined) {
+    httpServer.keepAliveTimeout = timeouts.keepAliveTimeout;
+  }
   const tlsServer = tls.createServer(tlsOptions, (socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
@@ -358,6 +367,7 @@ export interface StartOptions {
   noDns?: boolean;
   idleMs?: number;
   pollMs?: number;
+  announceMs?: number;
   allowLoopbackPeers?: boolean;
   disablePhoneRoute?: () => Promise<unknown>;
 }
@@ -1097,20 +1107,20 @@ export async function start(home: string, options: StartOptions = {}) {
           emit(kind);
           return true;
         };
-        const authorizedUpdate = (type: "revision" | "data") => {
+        const authorizedUpdate = (type?: "revision" | "data") => {
           if (gate.authorized(request, host)) update(type);
         };
-        // Local builds and commits are pushed immediately. Peer announcements
-        // carry peer data versions, while the interval remains a fallback for
-        // peer revisions and sign-in expiry.
+        // Local builds and commits are pushed immediately, and peers announce
+        // theirs as they happen. The interval remains a fallback for missed
+        // announcements and ends the stream when the sign-in expires.
         const stopRevision = runtime.onRevision((built) => {
           if (built === app) authorizedUpdate("revision");
         });
         const stopLocalData = runtime.onData((changed) => {
           if (changed === app) authorizedUpdate("data");
         });
-        const stopPeerData = peers.onData((changed) => {
-          if (isPeerApp(app) && changed.id === app.id) authorizedUpdate("data");
+        const stopPeerChanges = peers.onChange((changed) => {
+          if (isPeerApp(app) && changed.id === app.id) authorizedUpdate();
         });
         const interval = setInterval(() => {
           if (!gate.authorized(request, host)) {
@@ -1123,7 +1133,7 @@ export async function start(home: string, options: StartOptions = {}) {
         response.once("close", () => {
           stopRevision();
           stopLocalData();
-          stopPeerData();
+          stopPeerChanges();
           clearInterval(interval);
           eventClients.delete(response);
         });
@@ -1651,7 +1661,9 @@ export async function start(home: string, options: StartOptions = {}) {
         (req, res) => {
           void handle(req, res);
         },
-        { requestTimeout: 20_000, headersTimeout: 10_000 },
+        // The 5 second default makes a tap after a short pause wait for a new
+        // TCP and TLS handshake. Browsers keep idle connections for minutes.
+        { requestTimeout: 20_000, headersTimeout: 10_000, keepAliveTimeout: 300_000 },
       );
       servers.push(wrapped);
       const bound = await listenNet(wrapped.server, options.httpsPort ?? httpsPort, host);
@@ -1888,12 +1900,16 @@ export async function start(home: string, options: StartOptions = {}) {
       });
       announceTimer = setInterval(() => {
         void announce();
-      }, 3000);
+      }, options.announceMs ?? 3000);
       announceTimer.unref();
       await runtime.tick();
       await runtime.settleBuilds();
       await runtime.tick();
       await announce();
+      // An edit should reload open pages now, not at the next heartbeat.
+      runtime.onRevision(() => {
+        void announce();
+      });
     } else {
       await runtime.tick();
       await runtime.settleBuilds();
