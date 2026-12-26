@@ -6,18 +6,28 @@ type Store = typeof ClientQueries;
 
 interface Request {
   name: string;
+  signal?: AbortSignal;
   /** Answer with a value and, unless the gateway is older, a data version. */
   reply: (value: unknown, version?: number) => Promise<void>;
   fail: () => Promise<void>;
 }
 
-const names = ["document", "window", "fetch"] as const;
+class FakeStream extends EventTarget {
+  readyState = 0;
+  onmessage: unknown = null;
+  close() {
+    this.readyState = 2;
+  }
+}
+
+const names = ["document", "window", "fetch", "setInterval"] as const;
 const originals = names.map((name) => Object.getOwnPropertyDescriptor(globalThis, name));
 const now = Date.now;
 let copy = 0;
 let store: Store;
 let requests: Request[];
-let events: EventTarget & { readyState: number };
+let events: FakeStream;
+let streams: FakeStream[];
 let page: EventTarget & { visibilityState: string };
 
 // Let promise callbacks run without depending on wall-clock time.
@@ -27,15 +37,27 @@ const flush = async () => {
 
 beforeEach(async () => {
   requests = [];
-  events = Object.assign(new EventTarget(), { readyState: 0 });
+  streams = [];
   page = Object.assign(new EventTarget(), { visibilityState: "visible" });
   const globals = {
     document: page,
-    window: { __fleet: { events } },
-    fetch: (route: string) =>
+    window: {
+      __fleet: {
+        connect(this: { events?: FakeStream }) {
+          if (!this.events) {
+            events = this.events = new FakeStream();
+            streams.push(events);
+          }
+          return this.events;
+        },
+      },
+    },
+    setInterval: () => 0,
+    fetch: (route: string, options?: RequestInit) =>
       new Promise<Response>((resolve, reject) => {
         requests.push({
           name: route.split("/").at(-1)!,
+          signal: options?.signal ?? undefined,
           reply: async (value, version) => {
             const headers: Record<string, string> =
               version === undefined ? {} : { "X-Fleet-Data-Version": String(version) };
@@ -224,4 +246,104 @@ test("a failed refresh reports its error and the next change retries", async () 
   push("data", 3);
   await requests[2].reply("b", 3);
   assert.equal(seen.at(-1), '{"value":"b"}');
+});
+
+test("a silent event stream is replaced and missed changes are fetched", async () => {
+  let time = now();
+  Date.now = () => time;
+  watch("notes");
+  await requests[0].reply("a", 1);
+  events.dispatchEvent(new Event("open"));
+  push("state", 1);
+  time += 60_000;
+  store.checkStream();
+  assert.equal(streams.length, 1, "a gateway that never pings is not replaced");
+
+  events.dispatchEvent(new Event("ping"));
+  time += 5_000;
+  store.checkStream();
+  assert.equal(streams.length, 1);
+  page.visibilityState = "hidden";
+  time += 5_000;
+  store.checkStream();
+  assert.equal(streams.length, 1, "a hidden page does not reconnect");
+  page.visibilityState = "visible";
+  store.checkStream();
+  assert.equal(streams.length, 2);
+  assert.equal(streams[0].readyState, 2);
+  events.dispatchEvent(new Event("open"));
+  assert.equal(requests.length, 2);
+  await requests[1].reply("b", 2);
+  push("state", 2);
+  assert.equal(requests.length, 2);
+  push("data", 3);
+  assert.equal(requests.length, 3);
+});
+
+test("a refresh stuck on a dead connection is retried after the stream is replaced", async () => {
+  let time = now();
+  Date.now = () => time;
+  const { seen } = watch("notes");
+  await requests[0].reply("a", 1);
+  events.dispatchEvent(new Event("open"));
+  events.dispatchEvent(new Event("ping"));
+  time += 6_000;
+  store.checkStream();
+  events.dispatchEvent(new Event("open"));
+  assert.equal(requests.length, 2);
+  time += 5_000;
+  events.dispatchEvent(new Event("ping"));
+  store.checkStream();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[1].signal?.aborted, true);
+  await requests[1].fail();
+  await requests[2].reply("b", 2);
+  assert.deepEqual(seen, ['{"value":"a"}', '{"value":"b"}']);
+
+  // A slow query on a healthy connection is left alone.
+  time += 60_000;
+  events.dispatchEvent(new Event("ping"));
+  push("data", 3);
+  time += 5_500;
+  events.dispatchEvent(new Event("ping"));
+  store.checkStream();
+  assert.equal(requests.length, 4);
+  assert.equal(requests[3].signal?.aborted, false);
+});
+
+test("waking replaces a silent stream at once and refreshes only once", async () => {
+  let time = now();
+  Date.now = () => time;
+  watch("notes");
+  await requests[0].reply("a", 1);
+  events.dispatchEvent(new Event("open"));
+  events.dispatchEvent(new Event("ping"));
+  time += 4_000;
+  page.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(streams.length, 2);
+  assert.equal(requests.length, 2);
+  await requests[1].reply("b", 2);
+  events.dispatchEvent(new Event("open"));
+  push("state", 2);
+  assert.equal(requests.length, 2);
+});
+
+test("a stream the browser gave up on is replaced", () => {
+  let time = now();
+  Date.now = () => time;
+  events.readyState = 2;
+  time += 6_000;
+  store.checkStream();
+  assert.equal(streams.length, 2);
+
+  // Replacements that do not open are given longer each time.
+  time += 3_000;
+  store.checkStream();
+  assert.equal(streams.length, 3);
+  time += 3_000;
+  store.checkStream();
+  assert.equal(streams.length, 3);
+  time += 3_000;
+  store.checkStream();
+  assert.equal(streams.length, 4);
 });
