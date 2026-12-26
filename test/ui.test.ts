@@ -617,3 +617,73 @@ browserTest(
   },
   30_000,
 );
+
+browserTest(
+  "dithered components paint each canvas once on mount, with one pixel upload",
+  async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-ui-dither-"));
+    cleanups.push(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const entry = path.join(tmp, "index.tsx");
+    fs.writeFileSync(
+      entry,
+      `
+      import { render } from "preact";
+      import { Button, Stat } from "fleet/ui";
+      render(<><Button variant="primary">Save</Button><Stat label="Items" value={3} /></>, document.body);
+      `,
+    );
+    const built = await Bun.build({
+      entrypoints: [entry],
+      target: "browser",
+      format: "esm",
+      naming: "app.[ext]",
+      plugins: [fleetClientPlugin],
+      jsx: { runtime: "automatic", importSource: "preact" },
+    });
+    const js = await built.outputs.find((o) => o.path.endsWith(".js"))!.text();
+    const css = await built.outputs.find((o) => o.path.endsWith(".css"))!.text();
+
+    const browser = await chromium.launch({ executablePath: browserExecutable!, headless: true });
+    cleanups.push(() => browser.close());
+    const page = await browser.newPage();
+    await page.setContent("<!doctype html><body></body>");
+    await page.addStyleTag({ content: css });
+    await page.evaluate(() => {
+      const calls = { fills: 0, uploads: 0 };
+      Object.assign(window, { calls });
+      const proto = CanvasRenderingContext2D.prototype;
+      const { fillRect, putImageData } = proto;
+      proto.fillRect = function (...args) {
+        calls.fills++;
+        return fillRect.apply(this, args);
+      };
+      proto.putImageData = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+        calls.uploads++;
+        return Reflect.apply(putImageData, this, args);
+      };
+    });
+    await page.addScriptTag({ content: js, type: "module" });
+    await page.waitForFunction(() => {
+      const canvases = [...document.querySelectorAll("canvas")];
+      return (
+        canvases.length === 2 &&
+        canvases.every((canvas) =>
+          canvas
+            .getContext("2d")!
+            .getImageData(0, 0, canvas.width, canvas.height)
+            .data.some((value) => value > 0),
+        )
+      );
+    });
+    // Let any second, redundant paint land before counting.
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    // The four fills are the sides of the button outline.
+    assert.deepEqual(await page.evaluate(() => (window as Window & { calls?: unknown }).calls), {
+      fills: 4,
+      uploads: 2,
+    });
+  },
+  30_000,
+);
