@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { Resolver } from "node:dns/promises";
+import { once } from "node:events";
 import fs from "node:fs";
 import http, { type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import tls from "node:tls";
 import { setTimeout as delay } from "node:timers/promises";
 import zlib from "node:zlib";
 import { spyOn, test } from "bun:test";
 import type { OperationKind } from "../src/app-definition.ts";
-import { start } from "../src/server.ts";
+import { leaf } from "../src/certificates.ts";
+import { createTlsHttpServer, start } from "../src/server.ts";
 import { read, write } from "../src/state.ts";
 import {
   cleanups,
@@ -453,6 +456,13 @@ test("data commits push over events while an open event stream still lets worker
       data: JSON.stringify({ text: "Push invalidation" }),
     });
     assert.equal(mutation.status, 200, mutation.text);
+    assert.equal(mutation.headers["x-fleet-data-version"], "1");
+    const query = await request(daemon, ca, "notes.fleet", "/__fleet/api/queries/notes", {
+      ...auth,
+      method: "POST",
+      data: "null",
+    });
+    assert.equal(query.headers["x-fleet-data-version"], "1");
     await until(
       () => stream.events.some((event) => event.type === "data" && event.dataVersion === 1),
       1000,
@@ -460,9 +470,10 @@ test("data commits push over events while an open event stream still lets worker
     assert.ok(Date.now() - started < 1000);
     const app = daemon.runtime.find("notes")!;
     assert.equal(app.dataVersion, 1);
-    assert.equal(
-      read<Record<string, number>>(path.join(home, "data-versions.json"), {})[app.id],
-      1,
+    // The file holds a reserved upper bound, so a restart never reuses a version.
+    assert.ok(
+      read<Record<string, number>>(path.join(home, "data-versions.json"), {})[app.id] >=
+        app.dataVersion,
     );
     assert.ok(app.worker);
     await until(() => !app.worker, 3000);
@@ -564,4 +575,99 @@ test("waking an idle app waits for its previous worker to exit", async () => {
     notes = await query;
   }
   assert.deepEqual(notes, [saved]);
+});
+
+test("opening an app page starts its worker before the first query", async () => {
+  const { daemon, ca } = await fixture({ pollMs: 3_600_000 });
+  const { runtime } = daemon;
+  const app = runtime.find("notes")!;
+  const auth = await signin(daemon, ca);
+  const asleep = () => !app.worker && !app.warming;
+  const open = (headers: Record<string, string> = {}, method = "GET") =>
+    request(daemon, ca, "notes.fleet", "/", { ...auth, method, headers });
+
+  assert.equal((await request(daemon, ca, "notes.fleet")).status, 303);
+  assert.ok(asleep(), "A signed-out request woke the app.");
+  assert.equal((await open({}, "HEAD")).status, 200);
+  assert.equal((await open({ "Sec-Purpose": "prefetch;prerender" })).status, 200);
+  assert.equal((await open({ Purpose: "prefetch" })).status, 200);
+  assert.equal((await open({ "Sec-Fetch-Dest": "image" })).status, 200);
+  assert.ok(asleep(), "A request that is not a page visit woke the app.");
+
+  const page = await open({ "Sec-Fetch-Dest": "document" });
+  assert.equal(page.status, 200);
+  assert.match(page.text, /<div id="app">/);
+  assert.ok(!asleep(), "Opening the page did not wake the app.");
+  await until(() => app.worker && !app.warming);
+  const prewarmed = app.worker;
+  assert.deepEqual(await runtime.call(app, "queries", "notes", null), []);
+  assert.equal(app.worker, prewarmed, "The first query started a second worker.");
+
+  app.lastUsed = 0;
+  await runtime.tick();
+  assert.equal(app.worker, null);
+});
+
+test("a worker that cannot start leaves the page working and reports on the first query", async () => {
+  const { daemon, ca } = await fixture({ pollMs: 3_600_000 });
+  const app = daemon.runtime.find("notes")!;
+  const auth = await signin(daemon, ca);
+  fs.writeFileSync(path.join(app.buildDir!, "server.mjs"), 'throw new Error("Startup broke");');
+  const page = await request(daemon, ca, "notes.fleet", "/", auth);
+  assert.equal(page.status, 200);
+  assert.match(page.text, /<div id="app">/);
+  await until(() => !app.warming);
+  assert.equal(app.worker, null);
+  const query = await request(daemon, ca, "notes.fleet", "/__fleet/api/queries/notes", {
+    ...auth,
+    method: "POST",
+    data: "null",
+  });
+  assert.equal(query.status, 500);
+  assert.match(query.text, /Startup broke/);
+});
+
+test("browser connections outlast a pause and close when too many are open", async () => {
+  const { home, daemon, ca } = await fixture();
+  const connect = async (port: number) => {
+    const socket = tls.connect({ host: "127.0.0.1", port, servername: "gate.fleet", ca });
+    cleanups.push(() => void socket.destroy());
+    await once(socket, "secureConnect");
+    return socket;
+  };
+  const get = async (socket: tls.TLSSocket) => {
+    let text = "";
+    const read = (chunk: Buffer) => (text += chunk.toString());
+    socket.on("data", read);
+    socket.write("GET / HTTP/1.1\r\nHost: gate.fleet\r\n\r\n");
+    await until(() => text.includes("\r\n\r\n"));
+    socket.off("data", read);
+    return text;
+  };
+
+  const browser = await connect(daemon.httpsPort);
+  const page = await get(browser);
+  assert.match(page, /^HTTP\/1\.1 303 /);
+  assert.match(page, /^keep-alive: timeout=300\r$/im);
+  // Shutdown must not wait for the idle connection.
+  const closed = once(browser, "close");
+  await daemon.close();
+  await closed;
+
+  const limited = createTlsHttpServer(
+    leaf(home, "gate.fleet"),
+    (_request, response) => response.end("ok"),
+    { keepAliveTimeout: 300_000 },
+    1,
+  );
+  cleanups.push(limited.close);
+  limited.server.listen(0, "127.0.0.1");
+  await once(limited.server, "listening");
+  const { port } = limited.server.address() as AddressInfo;
+  const first = await connect(port);
+  assert.match(await get(first), /^connection: keep-alive\r$/im);
+  const second = await connect(port);
+  const ended = once(second, "close");
+  assert.match(await get(second), /^connection: close\r$/im);
+  await ended;
 });

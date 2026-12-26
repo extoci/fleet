@@ -96,8 +96,10 @@ function paintDither(
   const rows = Math.min(MAX_ROWS, Math.max(4, Math.round(height / step)));
   if (canvas.width !== cols) canvas.width = cols;
   if (canvas.height !== rows) canvas.height = rows;
-  ctx.clearRect(0, 0, cols, rows);
 
+  // Filling cells one fillRect at a time costs far more than one pixel upload.
+  const image = ctx.createImageData(cols, rows);
+  const pixels = image.data;
   const ramp = RAMPS[tone];
   for (let y = 0; y < rows; y++) {
     const bayerRow = BAYER8[y & 7]!;
@@ -119,10 +121,36 @@ function paintDither(
       const alpha = (lit ? 0.35 + 0.65 * density : 0.1 * density) * opacity;
       if (alpha <= 0.008) continue;
       const [r, g, b] = sampleRamp(ramp, lit ? density : density * 0.5);
-      ctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
-      ctx.fillRect(x, y, 1, 1);
+      const at = (y * cols + x) * 4;
+      pixels[at] = r;
+      pixels[at + 1] = g;
+      pixels[at + 2] = b;
+      pixels[at + 3] = alpha * 255;
     }
   }
+  ctx.putImageData(image, 0, 0);
+}
+
+/**
+ * Runs `draw` with the element's border-box size, now and on every resize. The observer reports
+ * sizes after layout, so many surfaces mounting together don't each force one.
+ */
+function observeSize(element: Element, draw: (width: number, height: number) => void) {
+  if (typeof ResizeObserver === "undefined") {
+    const rect = element.getBoundingClientRect();
+    draw(rect.width, rect.height);
+    return;
+  }
+  const observer = new ResizeObserver(([entry]) => {
+    const box = entry?.borderBoxSize?.[0];
+    if (box) draw(box.inlineSize, box.blockSize);
+    else {
+      const rect = element.getBoundingClientRect();
+      draw(rect.width, rect.height);
+    }
+  });
+  observer.observe(element);
+  return () => observer.disconnect();
 }
 
 export interface DitherProps {
@@ -153,15 +181,9 @@ export function Dither({
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    const draw = () => {
-      const rect = canvas.getBoundingClientRect();
-      paintDither(canvas, rect.width, rect.height, direction, tone, cell, opacity);
-    };
-    draw();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(draw);
-    observer.observe(canvas);
-    return () => observer.disconnect();
+    return observeSize(canvas, (width, height) =>
+      paintDither(canvas, width, height, direction, tone, cell, opacity),
+    );
   }, [direction, tone, cell, opacity]);
 
   return <canvas ref={ref} class={cx("fl-dither-canvas", className)} aria-hidden="true" />;
@@ -198,29 +220,30 @@ function clamp01(t: number): number {
 function paintButtonDither(
   ctx: CanvasRenderingContext2D,
   bloomCtx: CanvasRenderingContext2D | null,
-  cols: number,
-  rows: number,
+  image: ImageData,
   fill: Rgb,
   pattern: DitherFill,
   intensity: number,
 ): void {
-  ctx.clearRect(0, 0, cols, rows);
+  const { width: cols, height: rows, data: pixels } = image;
   const bias = pattern === "dotted" ? 0.12 : 0;
   const [r, g, b] = fill;
   for (let y = 0; y < rows; y++) {
     const bayerRow = BAYER4[y & 3]!;
     const density =
       pattern === "gradient" ? 0.25 + 0.75 * ((y + 0.5) / rows) : pattern === "dotted" ? 0.5 : 0.75;
+    const k = (0.3 + density * 0.7) * (1 + 0.22 * intensity);
     for (let x = 0; x < cols; x++) {
-      if (pattern === "hatched" && ((x + y) & 3) >= 2) continue;
       const lit = pattern === "solid" || density > bayerRow[x & 3]! - 0.1 * intensity - bias;
-      if (pattern === "dotted" && !lit) continue;
-      const k = (0.3 + density * 0.7) * (1 + 0.22 * intensity);
-      const alpha = clamp01(lit ? k : k * 0.4);
-      ctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
-      ctx.fillRect(x, y, 1, 1);
+      const empty = (pattern === "hatched" && ((x + y) & 3) >= 2) || (pattern === "dotted" && !lit);
+      const at = (y * cols + x) * 4;
+      pixels[at] = r;
+      pixels[at + 1] = g;
+      pixels[at + 2] = b;
+      pixels[at + 3] = empty ? 0 : clamp01(lit ? k : k * 0.4) * 255;
     }
   }
+  ctx.putImageData(image, 0, 0);
   // 1-cell pixelated outline in the fill color, brightening on hover/press.
   const borderAlpha = clamp01(0.5 + 0.25 * intensity);
   ctx.fillStyle = `rgba(${r},${g},${b},${borderAlpha.toFixed(3)})`;
@@ -266,8 +289,7 @@ export function DitherButtonSurface({
       typeof window !== "undefined" &&
       (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false);
 
-    let cols = 0;
-    let rows = 0;
+    let image: ImageData | null = null;
     let intensity = 0;
     let target = 0;
     let hovered = false;
@@ -275,8 +297,7 @@ export function DitherButtonSurface({
     let raf = 0;
 
     const paint = () => {
-      if (cols < 4 || rows < 4) return;
-      paintButtonDither(ctx, bloomCtx, cols, rows, fill, pattern, intensity);
+      if (image) paintButtonDither(ctx, bloomCtx, image, fill, pattern, intensity);
     };
 
     const tick = () => {
@@ -302,19 +323,17 @@ export function DitherButtonSurface({
       }
     };
 
-    const resize = () => {
-      const box = host.getBoundingClientRect();
-      cols = Math.max(4, Math.round(box.width / BUTTON_CELL));
-      rows = Math.max(4, Math.round(box.height / BUTTON_CELL));
-      canvas.width = cols;
-      canvas.height = rows;
-      if (bloomCanvas) {
-        bloomCanvas.width = cols;
-        bloomCanvas.height = rows;
+    const unobserve = observeSize(host, (width, height) => {
+      const cols = Math.max(4, Math.round(width / BUTTON_CELL));
+      const rows = Math.max(4, Math.round(height / BUTTON_CELL));
+      image = ctx.createImageData(cols, rows);
+      for (const surface of [canvas, bloomCanvas]) {
+        if (!surface) continue;
+        if (surface.width !== cols) surface.width = cols;
+        if (surface.height !== rows) surface.height = rows;
       }
       paint();
-    };
-    resize();
+    });
 
     const onEnter = () => {
       hovered = true;
@@ -345,9 +364,6 @@ export function DitherButtonSurface({
     host.addEventListener("focus", onFocus);
     host.addEventListener("blur", onBlur);
 
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
-    observer?.observe(host);
-
     return () => {
       if (raf) cancelAnimationFrame(raf);
       host.removeEventListener("pointerenter", onEnter);
@@ -357,7 +373,7 @@ export function DitherButtonSurface({
       host.removeEventListener("pointercancel", onUp);
       host.removeEventListener("focus", onFocus);
       host.removeEventListener("blur", onBlur);
-      observer?.disconnect();
+      unobserve?.();
     };
   }, [tone, pattern, bloom, disabled]);
 

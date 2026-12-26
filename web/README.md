@@ -11,6 +11,8 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
+`stubs/opencode-cli` replaces the coding-agent CLI that Holocron depends on for a command this site never runs. The real package downloads about 800 MB of binaries.
+
 Vite prints the local development URL. The dev script binds to `0.0.0.0` for preview environments; do not expose it publicly as a production server.
 
 ## Check, lint, format, and build
