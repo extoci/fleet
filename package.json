@@ -8,7 +8,8 @@
     "fleet": "src/cli.ts"
   },
   "scripts": {
-    "test": "bun test ./test",
+    "test": "bun test --parallel --parallel-delay=0 ./test",
+    "verify": "bun scripts/verify.ts",
     "typecheck": "bun check --no-script",
     "lint": "bun scripts/lint.ts",
     "lint:fix": "bun scripts/lint.ts --fix",
