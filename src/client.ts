@@ -35,7 +35,8 @@ export function useQuery<T = unknown>(
         setState((s) => (s.error ? { ...s, error: null } : s));
       }
     });
-    wireEvents();
+    // Every query in this render goes out before the event stream takes a connection.
+    queueMicrotask(wireEvents);
     const timer = pollMs && pollMs > 0 ? setInterval(() => poll(name, encoded), pollMs) : undefined;
     return () => {
       clearInterval(timer);
