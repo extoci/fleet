@@ -222,7 +222,7 @@ export class Peers {
   runtime: Runtime;
   allowLoopback: boolean;
   pending: Map<string, boolean>;
-  dataListeners: Set<(app: PeerAppRecord) => void>;
+  changeListeners: Set<(app: PeerAppRecord) => void>;
   joinRequests: Map<string, PendingJoinRecord>;
   codeFailures: Map<string, number[]>;
 
@@ -231,7 +231,7 @@ export class Peers {
     this.runtime = runtime;
     this.allowLoopback = allowLoopback;
     this.pending = new Map();
-    this.dataListeners = new Set();
+    this.changeListeners = new Set();
     this.joinRequests = new Map();
     this.codeFailures = new Map();
   }
@@ -240,10 +240,11 @@ export class Peers {
     return readShared<PeerRecord[]>(path.join(this.home, "peers.json"), []);
   }
 
-  onData(listener: (app: PeerAppRecord) => void): () => void {
-    this.dataListeners.add(listener);
+  // Called when an announcement carries a new build or new data for an app.
+  onChange(listener: (app: PeerAppRecord) => void): () => void {
+    this.changeListeners.add(listener);
     return () => {
-      this.dataListeners.delete(listener);
+      this.changeListeners.delete(listener);
     };
   }
 
@@ -635,8 +636,11 @@ export class Peers {
       }
       for (const app of apps) {
         const previous = old?.apps.find((item) => item.id === app.id);
-        if (previous && previous.dataVersion !== app.dataVersion) {
-          for (const listener of this.dataListeners) listener(app);
+        if (
+          previous &&
+          (previous.dataVersion !== app.dataVersion || previous.revision !== app.revision)
+        ) {
+          for (const listener of this.changeListeners) listener(app);
         }
       }
       return { registered: true };

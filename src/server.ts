@@ -348,6 +348,7 @@ export interface StartOptions {
   noDns?: boolean;
   idleMs?: number;
   pollMs?: number;
+  announceMs?: number;
   allowLoopbackPeers?: boolean;
   disablePhoneRoute?: () => Promise<unknown>;
 }
@@ -1087,20 +1088,20 @@ export async function start(home: string, options: StartOptions = {}) {
           emit(kind);
           return true;
         };
-        const authorizedUpdate = (type: "revision" | "data") => {
+        const authorizedUpdate = (type?: "revision" | "data") => {
           if (gate.authorized(request, host)) update(type);
         };
-        // Local builds and commits are pushed immediately. Peer announcements
-        // carry peer data versions, while the interval remains a fallback for
-        // peer revisions and sign-in expiry.
+        // Local builds and commits are pushed immediately, and peers announce
+        // theirs as they happen. The interval remains a fallback for missed
+        // announcements and ends the stream when the sign-in expires.
         const stopRevision = runtime.onRevision((built) => {
           if (built === app) authorizedUpdate("revision");
         });
         const stopLocalData = runtime.onData((changed) => {
           if (changed === app) authorizedUpdate("data");
         });
-        const stopPeerData = peers.onData((changed) => {
-          if (isPeerApp(app) && changed.id === app.id) authorizedUpdate("data");
+        const stopPeerChanges = peers.onChange((changed) => {
+          if (isPeerApp(app) && changed.id === app.id) authorizedUpdate();
         });
         const interval = setInterval(() => {
           if (!gate.authorized(request, host)) {
@@ -1113,7 +1114,7 @@ export async function start(home: string, options: StartOptions = {}) {
         response.once("close", () => {
           stopRevision();
           stopLocalData();
-          stopPeerData();
+          stopPeerChanges();
           clearInterval(interval);
           eventClients.delete(response);
         });
@@ -1867,12 +1868,16 @@ export async function start(home: string, options: StartOptions = {}) {
       });
       announceTimer = setInterval(() => {
         void announce();
-      }, 3000);
+      }, options.announceMs ?? 3000);
       announceTimer.unref();
       await runtime.tick();
       await runtime.settleBuilds();
       await runtime.tick();
       await announce();
+      // An edit should reload open pages now, not at the next heartbeat.
+      runtime.onRevision(() => {
+        void announce();
+      });
     } else {
       await runtime.tick();
       await runtime.settleBuilds();
