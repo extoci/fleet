@@ -300,6 +300,15 @@ export function encodings(header = ""): Set<string> {
 const json = (res: ServerResponse, status: number, data: unknown) =>
   send(res, status, JSON.stringify(data), "application/json");
 
+// An operation result that is already JSON text.
+const jsonValue = (res: ServerResponse, encoded: string, version?: number) =>
+  send(
+    res,
+    200,
+    `{"value":${encoded}${version === undefined ? "" : `,"dataVersion":${version}`}}`,
+    "application/json",
+  );
+
 const redirect = (res: ServerResponse, target: string, cookie?: string | string[]) =>
   send(res, 303, "", "text/plain", {
     Location: target,
@@ -1174,21 +1183,21 @@ export async function start(home: string, options: StartOptions = {}) {
         const kind = operation[1] as OperationKind;
         // Everything up to this version is committed, so the reply includes it.
         let dataVersion: number | undefined = app.dataVersion;
-        let value: unknown;
+        let encoded: string;
         if (isPeerApp(app)) {
           const reply = (await peers.call(app, "call", { kind, name: operation[2], input })) as {
             value: unknown;
             dataVersion?: number;
           };
-          value = reply.value;
+          encoded = JSON.stringify(reply.value);
           if (kind === "mutations") dataVersion = reply.dataVersion;
         } else {
-          value = await runtime.call(app, kind, operation[2], input);
+          encoded = await runtime.callEncoded(app, kind, operation[2], input);
           if (kind === "mutations") dataVersion = app.dataVersion;
         }
         // Lets the page tell whether it still has to refresh after a pushed change.
         if (dataVersion !== undefined) response.setHeader("X-Fleet-Data-Version", dataVersion);
-        json(response, 200, { value });
+        jsonValue(response, encoded);
         return;
       }
       if (url.pathname.startsWith("/__fleet/")) {
@@ -1793,16 +1802,16 @@ export async function start(home: string, options: StartOptions = {}) {
                 return;
               }
               if (method === "call") {
-                json(response, 200, {
-                  value: await runtime.call(
+                jsonValue(
+                  response,
+                  await runtime.callEncoded(
                     app,
                     args.kind as OperationKind,
                     String(args.name || ""),
                     args.input,
                   ),
-                  // Evaluated after the call, so it covers a mutation's own commit.
-                  dataVersion: app.dataVersion,
-                });
+                  app.dataVersion,
+                );
                 return;
               }
               if (method === "warm") {

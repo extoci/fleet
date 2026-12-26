@@ -209,7 +209,7 @@ interface BuildMeta {
 }
 
 interface PendingCall {
-  resolve: (value: unknown) => void;
+  resolve: (encoded: string) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -826,7 +826,7 @@ export class Runtime {
             depth?: number;
             id?: string;
             error?: string;
-            value?: unknown;
+            encoded?: string;
           }) => {
             if (app.worker !== worker) return;
             if (message.ready) {
@@ -854,8 +854,8 @@ export class Runtime {
                 clearTimeout(pending.timer);
                 app.pending.delete(message.id);
                 app.lastUsed = Date.now();
-                if (message.error) pending.reject(new Error(message.error));
-                else pending.resolve(message.value);
+                if (message.encoded === undefined) pending.reject(new Error(message.error));
+                else pending.resolve(message.encoded);
               }
             }
           },
@@ -889,7 +889,13 @@ export class Runtime {
     this.wake(app).catch(() => {});
   }
 
-  async call(
+  async call(...args: Parameters<Runtime["callEncoded"]>): Promise<unknown> {
+    return JSON.parse(await this.callEncoded(...args));
+  }
+
+  // The result as the JSON text the worker produced. HTTP routes send it as is,
+  // because decoding a large result only to encode it again stalls every app.
+  async callEncoded(
     app: LocalAppState,
     kind: OperationKind,
     name: string,
@@ -897,7 +903,7 @@ export class Runtime {
     user: { id: string } = { id: "owner" },
     runId?: string,
     event?: EventMeta,
-  ): Promise<unknown> {
+  ): Promise<string> {
     const worker = await this.wake(app);
     if (app.worker !== worker) {
       throw new Error("App stopped or updated. The operation was not retried.");
