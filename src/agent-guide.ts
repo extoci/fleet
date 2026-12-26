@@ -19,7 +19,7 @@ Apps communicate via events: call ctx.emit("topic.name", payload) inside a mutat
 
 To schedule a job, add {"name":"dailyCheck","everySeconds":86400} to the jobs array in fleet.json — everySeconds must be an integer of at least 5. Jobs run without a browser. Fleet can retry an interrupted job with the same ctx.runId. Use that ID as the idempotency key for external API requests. App code runs with this computer user's permissions.
 
-Import useQuery, useMutation, and call from fleet/client. Fleet provides Preact. Do not install Preact in the app. useQuery returns { data, error } — data starts as undefined and error as null. Use call(kind, name, input) — kind is queries or mutations — to write without refetching all queries.
+Import useQuery, useMutation, and call from fleet/client. Fleet provides Preact. Do not install Preact in the app. useQuery returns { data, error } — data starts as undefined and error as null. When the input changes, data keeps the previous input's result until the new one loads. A view that mounts again starts with its last result, unless app data has changed, and then refreshes, so do not copy data into state only once on mount. Use call(kind, name, input) — kind is queries or mutations — to write without refetching all queries.
 
 For Fleet-styled UI, import components from fleet/ui. Use AppShell and Page for the layout, Section and List for collections, and Field with Input for custom forms. QueryView wraps a named query with loading, error, and optional empty states. MutationForm sends its named fields to a mutation and displays validation and server errors. Keep validation in the server handler. fleet check ${name} checks the kit's props. See https://fleet.extoci.lol/docs/apps#fleet-ui-kit for a complete example.
 
