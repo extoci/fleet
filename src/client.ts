@@ -31,8 +31,14 @@ export function useQuery<T = unknown>(
   const encoded = JSON.stringify(input);
   const key = `${name}:${encoded}`;
   const shown = useRef<Shown<T> | null>(null);
-  // Start from this query's last result, never from another query's.
-  if (shown.current?.key !== key) shown.current = show(key, peek(name, encoded));
+  if (shown.current?.key !== key) {
+    const last = peek(name, encoded);
+    // Without a result for the new input, keep showing the previous one until it loads.
+    shown.current =
+      last === undefined && shown.current
+        ? { key, text: undefined, state: shown.current.state }
+        : show(key, last);
+  }
   useEffect(() => {
     const unsubscribe = subscribe(name, encoded, ({ text, error }) => {
       const current = shown.current;
