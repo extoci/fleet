@@ -1093,6 +1093,8 @@ export async function start(home: string, options: StartOptions = {}) {
             })}\n\n`,
           );
         };
+        // Browsers wait about three seconds by default before reconnecting.
+        response.write("retry: 1000\n");
         emit("state");
         let revision = revisionFor();
         let dataVersion = dataVersionFor();
@@ -1126,7 +1128,8 @@ export async function start(home: string, options: StartOptions = {}) {
             response.end();
             return;
           }
-          if (!update()) response.write(": keepalive\n\n");
+          // A named event, unlike a comment, lets the page notice when a stream goes silent.
+          if (!update()) response.write("event: ping\ndata: ping\n\n");
         }, 1500);
         eventClients.add(response);
         response.once("close", () => {

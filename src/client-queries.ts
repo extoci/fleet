@@ -12,12 +12,14 @@ export async function send<T>(
   name: string,
   body: string,
   keepalive?: boolean,
+  signal?: AbortSignal,
 ): Promise<Reply<T>> {
   const response = await fetch(`/__fleet/api/${kind}/${encodeURIComponent(name)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body,
     keepalive,
+    signal,
   });
   if (response.status === 401) {
     location.reload();
@@ -51,6 +53,7 @@ interface Flight {
   startedAt: number;
   /** Refetch if the reply has no version to compare with the event stream. */
   verify: boolean;
+  abort: AbortController;
 }
 
 /** One name and input, shared by every component that shows it. */
@@ -67,6 +70,8 @@ export interface Query {
   have: number | undefined;
   losses: number;
   requested: number;
+  /** Requests abandoned as stuck since the last reply. */
+  retries: number;
   settled: number;
   text: string | undefined;
   error: Error | null;
@@ -80,12 +85,42 @@ let generation = 0;
 /** Counts lost event streams, during which changes are not pushed. */
 let losses = 0;
 
+// Connections open when a stream went silent are probably dead too. A request
+// can hang on one and keep its slot in the browser's connection limit.
+const SUSPECT_MS = 30_000;
+const MAX_RETRIES = 2;
+let replacedAt = -Infinity;
+
+/** Whether the running request looks stuck. A slow query still gets to finish. */
+function stuck(query: Query): boolean {
+  return Boolean(
+    query.flight &&
+    !pending(query) &&
+    Date.now() - replacedAt < SUSPECT_MS &&
+    query.retries < MAX_RETRIES,
+  );
+}
+
 function start(query: Query, verify = false): void {
+  if (stuck(query)) {
+    query.retries++;
+    query.flight!.abort.abort();
+  }
   const request = ++query.requested;
-  const flight: Flight = { known, generation, losses, startedAt: Date.now(), verify };
+  const flight: Flight = {
+    known,
+    generation,
+    losses,
+    startedAt: Date.now(),
+    verify,
+    abort: new AbortController(),
+  };
   query.flight = flight;
   query.again = false;
   const settle = (reply: Reply<unknown> | null, error: Error | null) => {
+    // A replacement is already running.
+    if (flight.abort.signal.aborted) return;
+    query.retries = 0;
     const version = reply?.version;
     const covered = flight.generation === generation ? Math.max(flight.known, version ?? 0) : -1;
     if (request > query.settled) {
@@ -107,7 +142,7 @@ function start(query: Query, verify = false): void {
       start(query);
     }
   };
-  send("queries", query.name, query.body).then(
+  send("queries", query.name, query.body, undefined, flight.abort.signal).then(
     (reply) => settle(reply, null),
     (error: unknown) => settle(null, error instanceof Error ? error : new Error(String(error))),
   );
@@ -191,13 +226,49 @@ let wiredSource: EventSource | null = null;
 let sourceWasOpen = false;
 let sourceLost = false;
 let visibilityWired = false;
+let lastHeard = 0;
+let pinged = false;
+/** Streams replaced since one last opened. */
+let replacements = 0;
+
+// The gateway sends something every 1.5 seconds.
+const SILENT_MS = 6_000;
+
+/**
+ * Replace a stream that died without an error, as happens when a phone sleeps or
+ * changes networks, or one the browser gave up on after an error response.
+ */
+export function checkStream(silentMs = SILENT_MS): void {
+  const source = wiredSource;
+  if (!source || document.visibilityState !== "visible") return;
+  for (const query of queries.values()) if (stuck(query)) start(query);
+  // Older gateways send no pings, so their silence means nothing.
+  if (!pinged && !replacements && source.readyState !== 2) return;
+  // A replacement can hang on another dead connection, so give it less time at
+  // first, then longer in case the network is just slow.
+  const limit = replacements ? (SILENT_MS / 2) * 2 ** Math.min(replacements - 1, 3) : silentMs;
+  if (Date.now() - lastHeard < limit) return;
+  replacements++;
+  replacedAt = Date.now();
+  const { onmessage } = source;
+  source.close();
+  (window as Window & { __fleet?: FleetPageState }).__fleet!.events = undefined;
+  if (!sourceLost) losses++;
+  wireEvents();
+  wiredSource!.onmessage ??= onmessage;
+  sourceWasOpen = true;
+  sourceLost = true;
+}
 
 export function wireEvents(): void {
   const source = fleetEvents();
   if (!visibilityWired) {
     visibilityWired = true;
+    setInterval(checkStream, SILENT_MS / 3);
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
+        replacements = 0;
+        checkStream(SILENT_MS / 2);
         // Requests from before the page was suspended may never finish.
         for (const query of queries.values()) start(query);
       }
@@ -206,6 +277,11 @@ export function wireEvents(): void {
   if (wiredSource === source) return;
   wiredSource = source;
   sourceWasOpen = source.readyState === 1;
+  lastHeard = Date.now();
+  source.addEventListener("ping", () => {
+    pinged = true;
+    lastHeard = Date.now();
+  });
   source.addEventListener("error", () => {
     if (!sourceLost) losses++;
     sourceLost = true;
@@ -217,8 +293,11 @@ export function wireEvents(): void {
     }
     sourceWasOpen = true;
     sourceLost = false;
+    replacements = 0;
+    lastHeard = Date.now();
   });
   source.addEventListener("message", (event) => {
+    lastHeard = Date.now();
     try {
       const state = JSON.parse(event.data) as { type?: string; dataVersion?: number };
       onPush(state.type, state.dataVersion);
@@ -246,6 +325,7 @@ export function subscribe(
       have: undefined,
       losses,
       requested: 0,
+      retries: 0,
       settled: 0,
       text: undefined,
       error: null,
