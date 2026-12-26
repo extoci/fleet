@@ -493,6 +493,7 @@ test("one Gate and gateway serve apps from another computer with a pinned root a
       },
     );
     assert.equal(pushed.status, 200, pushed.text);
+    assert.equal(pushed.headers["x-fleet-data-version"], String(nodeVersion + 1));
     await until(
       () =>
         stream.events.some(

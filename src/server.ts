@@ -1133,13 +1133,22 @@ export async function start(home: string, options: StartOptions = {}) {
         }
         const input: unknown = JSON.parse(await body(request));
         const kind = operation[1] as OperationKind;
-        const value = isPeerApp(app)
-          ? (
-              (await peers.call(app, "call", { kind, name: operation[2], input })) as {
-                value: unknown;
-              }
-            ).value
-          : await runtime.call(app, kind, operation[2], input);
+        // Everything up to this version is committed, so the reply includes it.
+        let dataVersion: number | undefined = app.dataVersion;
+        let value: unknown;
+        if (isPeerApp(app)) {
+          const reply = (await peers.call(app, "call", { kind, name: operation[2], input })) as {
+            value: unknown;
+            dataVersion?: number;
+          };
+          value = reply.value;
+          if (kind === "mutations") dataVersion = reply.dataVersion;
+        } else {
+          value = await runtime.call(app, kind, operation[2], input);
+          if (kind === "mutations") dataVersion = app.dataVersion;
+        }
+        // Lets the page tell whether it still has to refresh after a pushed change.
+        if (dataVersion !== undefined) response.setHeader("X-Fleet-Data-Version", dataVersion);
         json(response, 200, { value });
         return;
       }
@@ -1744,6 +1753,8 @@ export async function start(home: string, options: StartOptions = {}) {
                     String(args.name || ""),
                     args.input,
                   ),
+                  // Evaluated after the call, so it covers a mutation's own commit.
+                  dataVersion: app.dataVersion,
                 });
                 return;
               }

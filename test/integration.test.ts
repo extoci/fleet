@@ -453,6 +453,13 @@ test("data commits push over events while an open event stream still lets worker
       data: JSON.stringify({ text: "Push invalidation" }),
     });
     assert.equal(mutation.status, 200, mutation.text);
+    assert.equal(mutation.headers["x-fleet-data-version"], "1");
+    const query = await request(daemon, ca, "notes.fleet", "/__fleet/api/queries/notes", {
+      ...auth,
+      method: "POST",
+      data: "null",
+    });
+    assert.equal(query.headers["x-fleet-data-version"], "1");
     await until(
       () => stream.events.some((event) => event.type === "data" && event.dataVersion === 1),
       1000,
