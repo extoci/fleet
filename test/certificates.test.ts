@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "bun:test";
 import { authority, leaf, limitedToFleet } from "../src/certificates.ts";
+import { cleanups, fixture } from "./integration-helpers.ts";
 
 function keyMatches(certPem: string, keyPem: string): boolean {
   const certKey = new X509Certificate(certPem).publicKey.export({ format: "jwk" }) as JsonWebKey;
@@ -42,4 +43,14 @@ test("new roots can only vouch for .fleet names", () => {
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("fixtures reuse certificates, but never while another fixture holds them", async () => {
+  const first = await fixture();
+  const second = await fixture();
+  assert.notEqual(first.ca, second.ca);
+
+  for (const close of cleanups.splice(0).reverse()) await close();
+  const third = await fixture();
+  assert.ok([first.ca, second.ca].includes(third.ca));
 });
