@@ -32,8 +32,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          # Shares the checks cache key: this job also runs lint (bun@canary)
-          key: ${{ runner.os }}-bun-checks-${{ hashFiles('bun.lock') }}
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
       - run: bun install --frozen-lockfile
       - run: bun run check && bun run lint -- --max-warnings 0
       - run: bun test --parallel ./test
