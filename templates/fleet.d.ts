@@ -42,7 +42,7 @@ declare module "fleet/client" {
   /**
    * Refreshes on pushed data changes, visibility, and reconnect. Positive pollMs opts into polling.
    * A view that mounts again shows its last result while refreshing, unless app data has changed.
-   * New input starts with `data` undefined, never with the previous input's result.
+   * When `input` changes, `data` keeps the previous result until the new one loads.
    */
   export function useQuery<T = unknown>(
     name: string,
