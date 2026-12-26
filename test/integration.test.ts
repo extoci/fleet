@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { Resolver } from "node:dns/promises";
+import { once } from "node:events";
 import fs from "node:fs";
 import http, { type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import tls from "node:tls";
 import { setTimeout as delay } from "node:timers/promises";
 import zlib from "node:zlib";
 import { spyOn, test } from "bun:test";
 import type { OperationKind } from "../src/app-definition.ts";
-import { start } from "../src/server.ts";
+import { leaf } from "../src/certificates.ts";
+import { createTlsHttpServer, start } from "../src/server.ts";
 import { read, write } from "../src/state.ts";
 import {
   cleanups,
@@ -564,4 +567,49 @@ test("waking an idle app waits for its previous worker to exit", async () => {
     notes = await query;
   }
   assert.deepEqual(notes, [saved]);
+});
+
+test("browser connections outlast a pause and close when too many are open", async () => {
+  const { home, daemon, ca } = await fixture();
+  const connect = async (port: number) => {
+    const socket = tls.connect({ host: "127.0.0.1", port, servername: "gate.fleet", ca });
+    cleanups.push(() => void socket.destroy());
+    await once(socket, "secureConnect");
+    return socket;
+  };
+  const get = async (socket: tls.TLSSocket) => {
+    let text = "";
+    const read = (chunk: Buffer) => (text += chunk.toString());
+    socket.on("data", read);
+    socket.write("GET / HTTP/1.1\r\nHost: gate.fleet\r\n\r\n");
+    await until(() => text.includes("\r\n\r\n"));
+    socket.off("data", read);
+    return text;
+  };
+
+  const browser = await connect(daemon.httpsPort);
+  const page = await get(browser);
+  assert.match(page, /^HTTP\/1\.1 303 /);
+  assert.match(page, /^keep-alive: timeout=300\r$/im);
+  // Shutdown must not wait for the idle connection.
+  const closed = once(browser, "close");
+  await daemon.close();
+  await closed;
+
+  const limited = createTlsHttpServer(
+    leaf(home, "gate.fleet"),
+    (_request, response) => response.end("ok"),
+    { keepAliveTimeout: 300_000 },
+    1,
+  );
+  cleanups.push(limited.close);
+  limited.server.listen(0, "127.0.0.1");
+  await once(limited.server, "listening");
+  const { port } = limited.server.address() as AddressInfo;
+  const first = await connect(port);
+  assert.match(await get(first), /^connection: keep-alive\r$/im);
+  const second = await connect(port);
+  const ended = once(second, "close");
+  assert.match(await get(second), /^connection: close\r$/im);
+  await ended;
 });
