@@ -460,9 +460,10 @@ test("data commits push over events while an open event stream still lets worker
     assert.ok(Date.now() - started < 1000);
     const app = daemon.runtime.find("notes")!;
     assert.equal(app.dataVersion, 1);
-    assert.equal(
-      read<Record<string, number>>(path.join(home, "data-versions.json"), {})[app.id],
-      1,
+    // The file holds a reserved upper bound, so a restart never reuses a version.
+    assert.ok(
+      read<Record<string, number>>(path.join(home, "data-versions.json"), {})[app.id] >=
+        app.dataVersion,
     );
     assert.ok(app.worker);
     await until(() => !app.worker, 3000);
