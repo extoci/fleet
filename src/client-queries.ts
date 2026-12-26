@@ -77,6 +77,10 @@ export interface Query {
   error: Error | null;
 }
 
+// Results kept after their last component unmounts, oldest first.
+const MAX_IDLE = 50;
+const MAX_IDLE_CHARS = 4_000_000;
+
 const queries = new Map<string, Query>();
 /** Newest data version this page has seen committed. */
 let known = 0;
@@ -133,7 +137,10 @@ function start(query: Query, verify = false): void {
     }
     if (query.flight !== flight) return;
     query.flight = null;
-    if (!query.listeners.size) return;
+    if (!query.listeners.size) {
+      trimIdle();
+      return;
+    }
     if (
       query.again ||
       covered < query.need ||
@@ -146,6 +153,36 @@ function start(query: Query, verify = false): void {
     (reply) => settle(reply, null),
     (error: unknown) => settle(null, error instanceof Error ? error : new Error(String(error))),
   );
+}
+
+/** Whether the result includes every change this page knows about. */
+function isCurrent(query: Query): boolean {
+  return (
+    !query.error && query.text !== undefined && query.have !== undefined && query.have >= known
+  );
+}
+
+/** Forget unmounted results that are out of date or over the limits. */
+function trimIdle(keep = isCurrent): void {
+  let count = 0;
+  let chars = 0;
+  for (const [key, query] of [...queries].reverse()) {
+    if (query.listeners.size || (query.flight && keep === isCurrent)) continue;
+    count++;
+    chars += query.text?.length ?? 0;
+    if (!keep(query) || count > MAX_IDLE || chars > MAX_IDLE_CHARS) queries.delete(key);
+  }
+}
+
+function forgetIdle(): void {
+  trimIdle(() => false);
+}
+
+/** The last result, if it can be shown while a fresh one loads. */
+export function peek(name: string, body: string): string | undefined {
+  const query = queries.get(`${name}:${body}`);
+  // Without an open stream there is no way to know whether the data changed.
+  return query && wiredSource?.readyState === 1 && isCurrent(query) ? query.text : undefined;
 }
 
 function pending(query: Query): Flight | null {
@@ -171,7 +208,9 @@ let lastPushed = 0;
 
 function onPush(type: string | undefined, version: number | undefined): void {
   if (version === undefined) {
-    if (type === "data") for (const query of queries.values()) refresh(query);
+    if (type !== "data") return;
+    forgetIdle();
+    for (const query of queries.values()) refresh(query);
     return;
   }
   const restarted = version < lastPushed;
@@ -179,6 +218,7 @@ function onPush(type: string | undefined, version: number | undefined): void {
   if (restarted) {
     generation++;
     known = version;
+    forgetIdle();
     for (const query of queries.values()) {
       query.need = 0;
       query.have = undefined;
@@ -187,6 +227,7 @@ function onPush(type: string | undefined, version: number | undefined): void {
     return;
   }
   known = Math.max(known, version);
+  trimIdle();
   for (const query of queries.values()) {
     // The first event on a stream reports its version even when nothing changed.
     // A running request compares itself with `known` when it settles.
@@ -195,6 +236,7 @@ function onPush(type: string | undefined, version: number | undefined): void {
 }
 
 function onReconnect(): void {
+  forgetIdle();
   for (const query of queries.values()) {
     const flight = pending(query);
     // Requests made since the stream was lost are checked against the version
@@ -269,6 +311,7 @@ export function wireEvents(): void {
       if (document.visibilityState === "visible") {
         replacements = 0;
         checkStream(SILENT_MS / 2);
+        forgetIdle();
         // Requests from before the page was suspended may never finish.
         for (const query of queries.values()) start(query);
       }
@@ -338,7 +381,11 @@ export function subscribe(
   if (pending(current)?.known !== known) refresh(current);
   return () => {
     current.listeners.delete(listener);
-    if (!current.listeners.size) queries.delete(key);
+    if (current.listeners.size || queries.get(key) !== current) return;
+    // Move it to the end so the least recently shown result is dropped first.
+    queries.delete(key);
+    queries.set(key, current);
+    trimIdle();
   };
 }
 
@@ -353,7 +400,11 @@ export function invalidateQueries(
   names: string[] | false | undefined,
   version: number | undefined,
 ): void {
-  if (version !== undefined) known = Math.max(known, version);
+  if (version === undefined) forgetIdle();
+  else {
+    known = Math.max(known, version);
+    trimIdle();
+  }
   if (names === false) return;
   for (const query of queries.values()) {
     if (names && !names.includes(query.name)) continue;

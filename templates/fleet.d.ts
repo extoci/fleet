@@ -39,7 +39,11 @@ declare module "fleet/client" {
     options?: { keepalive?: boolean },
   ): Promise<T>;
 
-  /** Refreshes on pushed data changes, visibility, and reconnect. Positive pollMs opts into polling. */
+  /**
+   * Refreshes on pushed data changes, visibility, and reconnect. Positive pollMs opts into polling.
+   * A view that mounts again shows its last result while refreshing, unless app data has changed.
+   * New input starts with `data` undefined, never with the previous input's result.
+   */
   export function useQuery<T = unknown>(
     name: string,
     input?: unknown,
