@@ -347,3 +347,74 @@ test("a stream the browser gave up on is replaced", () => {
   store.checkStream();
   assert.equal(streams.length, 4);
 });
+
+test("a view that comes back shows its last result while a fresh one loads", async () => {
+  events.readyState = 1;
+  const first = watch("notes");
+  await requests[0].reply("a", 1);
+  first.stop();
+  assert.equal(store.peek("notes", "null"), '{"value":"a"}');
+  assert.equal(store.peek("notes", '"other"'), undefined);
+  watch("notes");
+  assert.equal(requests.length, 2);
+});
+
+test("an unmounted result is forgotten once it may be out of date", async () => {
+  events.readyState = 1;
+  const visit = async (version?: number) => {
+    const { stop } = watch("notes");
+    await requests.at(-1)!.reply("a", version);
+    stop();
+  };
+  const kept = () => store.peek("notes", "null") !== undefined;
+
+  await visit(1);
+  store.invalidateQueries(false, 2);
+  assert.equal(kept(), false);
+
+  await visit(2);
+  push("data", 3);
+  assert.equal(kept(), false);
+
+  await visit(3);
+  page.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(kept(), false);
+
+  await visit(3);
+  push("data", 1);
+  assert.equal(kept(), false);
+
+  await visit(1);
+  assert.equal(kept(), true);
+  events.readyState = 0;
+  assert.equal(kept(), false);
+  events.readyState = 1;
+
+  await visit();
+  assert.equal(kept(), false, "a result without a version cannot be checked");
+});
+
+test("a result that is already out of date when it arrives is not kept", async () => {
+  events.readyState = 1;
+  const { stop } = watch("notes");
+  stop();
+  push("data", 5);
+  await requests[0].reply("old", 4);
+  assert.equal(store.peek("notes", "null"), undefined);
+});
+
+test("only the most recent unmounted results are kept", async () => {
+  events.readyState = 1;
+  for (let i = 0; i <= 50; i++) {
+    const { stop } = watch("note", String(i));
+    await requests[i].reply(i, 1);
+    stop();
+  }
+  assert.equal(store.peek("note", "0"), undefined);
+  assert.equal(store.peek("note", "1"), '{"value":1}');
+  const big = "x".repeat(4_000_001);
+  const { stop } = watch("big");
+  await requests.at(-1)!.reply(big, 1);
+  stop();
+  assert.equal(store.peek("big", "null"), undefined);
+});
