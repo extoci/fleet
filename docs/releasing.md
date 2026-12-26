@@ -53,9 +53,7 @@ Start from a clean `main` branch with green CI:
 3. Run all checks locally:
 
    ```sh
-   bun run typecheck
-   bun run format:check
-   bun test
+   bun run verify
    ```
 
 4. Commit, tag, and push:
