@@ -6,7 +6,8 @@
     "jsx": "react-jsx",
     "strict": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "types": ["node"]
   },
-  "include": ["vite.config.ts", "components"]
+  "include": ["vite.config.ts", "server.ts", "edge-cache.ts", "components"]
 }
