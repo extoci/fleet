@@ -124,3 +124,33 @@ test("a transient validation failure retries unchanged input with backoff", asyn
   assert.equal(await runtime.build(app), true);
   assert.equal(validationAttempts, 2);
 });
+
+test("data versions never repeat after a crash and do not write a file per commit", async () => {
+  const { app, runtime, project } = await fixture();
+  const home = path.dirname(project);
+  const file = path.join(home, "data-versions.json");
+  const announced: number[] = [];
+  runtime.onData((changed) => announced.push(changed.dataVersion));
+  await runtime.call(app, "mutations", "addNote", { text: "One" });
+  const inode = fs.statSync(file, { bigint: true }).ino;
+  await runtime.call(app, "mutations", "addNote", { text: "Two" });
+  await runtime.call(app, "mutations", "addNote", { text: "Three" });
+  assert.deepEqual(announced, [1, 2, 3]);
+  assert.equal(fs.statSync(file, { bigint: true }).ino, inode, "A commit rewrote the file.");
+
+  // A second runtime sees only what a crashed one left on disk.
+  const reopen = () => {
+    const next = new Runtime(home, { pollMs: 3_600_000 });
+    cleanups.push(() => next.close());
+    const found = next.find("notes");
+    assert.ok(found);
+    return { next, found };
+  };
+  const first = reopen();
+  assert.ok(first.found.dataVersion >= app.dataVersion);
+  // Run past the reserved block, then crash again.
+  const start = first.found.dataVersion;
+  for (let i = 0; i < 2_500; i++) first.next.dataChanged(first.found);
+  assert.equal(first.found.dataVersion, start + 2_500);
+  assert.ok(reopen().found.dataVersion >= first.found.dataVersion);
+});
