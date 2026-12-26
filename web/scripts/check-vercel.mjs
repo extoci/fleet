@@ -63,6 +63,56 @@ try {
     console.log(`PASS packaged handler ${route} + markdown`);
   }
 
+  // Rendered pages are cached at the edge, except those that depend on the visitor.
+  const handle = (path, headers) =>
+    handler.fetch(new Request(`https://fleet.extoci.lol${path}`, { headers }));
+  for (const path of ['/', '/docs/cli', '/index.rsc?__rsc=', '/docs/cli.rsc?__rsc=']) {
+    const response = await handle(path);
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get('vercel-cdn-cache-control') ?? '', /^max-age=\d+/, path);
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=0, must-revalidate', path);
+    if (path.includes('.rsc')) {
+      assert.match(response.headers.get('content-type'), /^text\/x-component/, path);
+      assert(response.headers.get('x-spiceflow-deployment-id'), `${path}: deployment id`);
+    }
+    await response.body?.cancel();
+  }
+  // The edge ignores these headers, so a cacheable render must not change with them.
+  const payload = '/docs/cli.rsc?__rsc=';
+  const clean = await (await handle(payload)).text();
+  for (const name of [
+    'accept-language',
+    'authorization',
+    'forwarded',
+    'origin',
+    'referer',
+    'user-agent',
+    'x-forwarded-host',
+    'x-forwarded-proto',
+    'x-holocron-chat-session',
+    'x-react-server-render-mode',
+    'x-rewrite-url',
+    'x-spiceflow-prerender-origin',
+    'x-spiceflow-prerender-token',
+  ]) {
+    const response = await handle(payload, { [name]: 'poison.example' });
+    assert(response.headers.has('vercel-cdn-cache-control'), `${name}: cacheable`);
+    assert.equal(await response.text(), clean, `${name}: does not change a cached render`);
+  }
+  const uncached = async (path, headers, status) => {
+    const response = await handle(path, headers);
+    assert.equal(response.status, status, path);
+    assert.equal(response.headers.get('vercel-cdn-cache-control'), null, `${path}: not cached`);
+    await response.body?.cancel();
+    return response;
+  };
+  await uncached('/', { cookie: 'holocron-banner-dismissed=x' }, 200);
+  await uncached('/this-page-does-not-exist', {}, 404);
+  const markdownRedirect = await uncached('/docs/cli', { accept: 'text/markdown' }, 302);
+  assert(markdownRedirect.headers.get('location').endsWith('/docs/cli.md'), 'Agent markdown');
+  // A tab from an older deploy must still be told to reload.
+  await uncached('/docs/cli.rsc?__rsc=', { 'x-spiceflow-deployment-id': 'older' }, 204);
+
   const redirect = await request('/docs');
   assert([301, 302, 307, 308].includes(redirect.status), '/docs redirects');
   assert.equal(

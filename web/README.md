@@ -60,6 +60,7 @@ bun run test:vercel
 
 ## Content and configuration
 
+- `server.ts` wraps Holocron so Vercel caches rendered pages at the edge. `edge-cache.ts` decides which responses are safe to share. A deploy starts a new cache.
 - `docs.json` owns navigation, branding, search, and footer links.
 - `pages/index.mdx` renders `components/landing.tsx`; `pages/docs/` holds all guides.
 - `style.css` is auto-loaded by Holocron and uses its public theme tokens.
