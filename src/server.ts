@@ -245,6 +245,25 @@ const clientErrorReporter = `<script>(() => {
   });
 })();</script>`;
 
+// Opening the stream first would hand it the page's only open connection and make
+// the first query wait for a new TLS handshake. fleet/client connects right after
+// that query. The timer covers apps that make no queries or fail to start.
+function eventStream(revision: string): string {
+  return `<script>(() => {
+  const revision = ${JSON.stringify(revision)};
+  const connect = () => {
+    const events = window.__fleet.events ||= new EventSource('/__fleet/events');
+    events.onmessage = event => {
+      const state = JSON.parse(event.data);
+      if (state.revision && state.revision !== revision) location.reload();
+    };
+    return events;
+  };
+  window.__fleet = { revision, connect };
+  document.addEventListener('DOMContentLoaded', () => setTimeout(connect, 300));
+})();</script>`;
+}
+
 function clientErrorMessage(value: unknown): string | undefined {
   if (typeof value === "string") {
     return (
@@ -1332,7 +1351,7 @@ export async function start(home: string, options: StartOptions = {}) {
       send(
         response,
         200,
-        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${appHead(app)}${hasCss ? `<link rel="stylesheet" href="/app.css?v=${app.revision}">` : ""}</head><body><div id="app"></div>${clientErrorReporter}<script type="module" src="/app.js?v=${app.revision}"></script><script>const revision=${JSON.stringify(app.revision)};const events=new EventSource('/__fleet/events');window.__fleet={revision,events};events.onmessage=e=>{const state=JSON.parse(e.data);if(state.revision&&state.revision!==revision)location.reload()};</script>${trustQuestion}</body></html>`,
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${appHead(app)}${hasCss ? `<link rel="stylesheet" href="/app.css?v=${app.revision}">` : ""}</head><body><div id="app"></div>${clientErrorReporter}<script type="module" src="/app.js?v=${app.revision}"></script>${eventStream(app.revision)}${trustQuestion}</body></html>`,
         undefined,
         notice ? clearTrustNotice : {},
       );
