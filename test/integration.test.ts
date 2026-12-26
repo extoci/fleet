@@ -565,3 +565,53 @@ test("waking an idle app waits for its previous worker to exit", async () => {
   }
   assert.deepEqual(notes, [saved]);
 });
+
+test("opening an app page starts its worker before the first query", async () => {
+  const { daemon, ca } = await fixture({ pollMs: 3_600_000 });
+  const { runtime } = daemon;
+  const app = runtime.find("notes")!;
+  const auth = await signin(daemon, ca);
+  const asleep = () => !app.worker && !app.warming;
+  const open = (headers: Record<string, string> = {}, method = "GET") =>
+    request(daemon, ca, "notes.fleet", "/", { ...auth, method, headers });
+
+  assert.equal((await request(daemon, ca, "notes.fleet")).status, 303);
+  assert.ok(asleep(), "A signed-out request woke the app.");
+  assert.equal((await open({}, "HEAD")).status, 200);
+  assert.equal((await open({ "Sec-Purpose": "prefetch;prerender" })).status, 200);
+  assert.equal((await open({ Purpose: "prefetch" })).status, 200);
+  assert.equal((await open({ "Sec-Fetch-Dest": "image" })).status, 200);
+  assert.ok(asleep(), "A request that is not a page visit woke the app.");
+
+  const page = await open({ "Sec-Fetch-Dest": "document" });
+  assert.equal(page.status, 200);
+  assert.match(page.text, /<div id="app">/);
+  assert.ok(!asleep(), "Opening the page did not wake the app.");
+  await until(() => app.worker && !app.warming);
+  const prewarmed = app.worker;
+  assert.deepEqual(await runtime.call(app, "queries", "notes", null), []);
+  assert.equal(app.worker, prewarmed, "The first query started a second worker.");
+
+  app.lastUsed = 0;
+  await runtime.tick();
+  assert.equal(app.worker, null);
+});
+
+test("a worker that cannot start leaves the page working and reports on the first query", async () => {
+  const { daemon, ca } = await fixture({ pollMs: 3_600_000 });
+  const app = daemon.runtime.find("notes")!;
+  const auth = await signin(daemon, ca);
+  fs.writeFileSync(path.join(app.buildDir!, "server.mjs"), 'throw new Error("Startup broke");');
+  const page = await request(daemon, ca, "notes.fleet", "/", auth);
+  assert.equal(page.status, 200);
+  assert.match(page.text, /<div id="app">/);
+  await until(() => !app.warming);
+  assert.equal(app.worker, null);
+  const query = await request(daemon, ca, "notes.fleet", "/__fleet/api/queries/notes", {
+    ...auth,
+    method: "POST",
+    data: "null",
+  });
+  assert.equal(query.status, 500);
+  assert.match(query.text, /Startup broke/);
+});

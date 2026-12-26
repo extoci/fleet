@@ -790,6 +790,14 @@ export class Runtime {
     return app.warming;
   }
 
+  // Boot the worker while the browser is still loading the page, so the first
+  // query does not wait for it. Best effort: a failed start is reported by the
+  // operation that needs the worker, and the idle timer still unloads it.
+  prewarm(app: LocalAppState): void {
+    if (this.closed || app.operations?.queries?.length === 0) return;
+    this.wake(app).catch(() => {});
+  }
+
   async call(
     app: LocalAppState,
     kind: OperationKind,
