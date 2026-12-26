@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach } from "bun:test";
-import { authority } from "../src/certificates.ts";
+import { authority, leaf } from "../src/certificates.ts";
 import { type StartOptions, start } from "../src/server.ts";
 import { secret, write } from "../src/state.ts";
 
@@ -113,6 +113,30 @@ export function request(
   });
 }
 
+// A root and two leaves cost three RSA-2048 key pairs, far more than the rest of a fixture.
+// The first fixture in a process issues its own; later ones start from a copy of it. Fixtures
+// alive at the same time never share one, so multi-computer tests keep distinct roots.
+type Pki = Array<{ file: string; content: string }>;
+const PKI_FILES = [
+  "root",
+  "gate.fleet/cert",
+  "gate.fleet/key",
+  "notes.fleet/cert",
+  "notes.fleet/key",
+]
+  .map((name) => `${name}.pem`)
+  .concat("root.key");
+const freePki: Pki[] = [];
+
+function issuePki(home: string): Pki {
+  leaf(home, "gate.fleet");
+  leaf(home, "notes.fleet");
+  return PKI_FILES.map((name) => {
+    const file = path.join("pki", name);
+    return { file, content: fs.readFileSync(path.join(home, file), "utf8") };
+  });
+}
+
 export async function fixture(daemonOptions: StartOptions = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-test-"));
   const project = path.join(home, "notes");
@@ -128,6 +152,8 @@ export async function fixture(daemonOptions: StartOptions = {}) {
     dnsPort: 0,
     adminPort: 0,
   });
+  const lent = freePki.pop();
+  for (const { file, content } of lent ?? []) write(path.join(home, file), content);
   const daemon = await start(home, {
     hosts: ["127.0.0.1"],
     httpsPort: 0,
@@ -137,6 +163,7 @@ export async function fixture(daemonOptions: StartOptions = {}) {
     pollMs: 50,
     ...daemonOptions,
   });
+  const pki = lent ?? issuePki(home);
   cleanups.push(async () => {
     await daemon.close();
     await wait(100);
@@ -146,6 +173,7 @@ export async function fixture(daemonOptions: StartOptions = {}) {
       maxRetries: 10,
       retryDelay: 100,
     });
+    freePki.push(pki);
   });
   return { home, project, daemon, ca: authority(home).pem };
 }
