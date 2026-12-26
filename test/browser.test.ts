@@ -447,6 +447,8 @@ if (useState !== preactUseState || reactRender !== compatRender)
       "timedPoll",
     ]);
 
+    // The delayed poll is still running. Once it looks stuck, refreshes stop waiting for it.
+    await page.clock.fastForward(6_000);
     await page.getByRole("button", { name: "Selective" }).click();
     await page.getByRole("button", { name: "Quiet" }).click();
     await page.getByRole("button", { name: "All" }).click();

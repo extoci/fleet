@@ -1,0 +1,282 @@
+const VERSION_HEADER = "X-Fleet-Data-Version";
+
+export interface Reply<T> {
+  value: T;
+  text: string;
+  /** Data version this reply is known to include, or undefined from an older gateway. */
+  version: number | undefined;
+}
+
+export async function send<T>(
+  kind: "queries" | "mutations",
+  name: string,
+  body: string,
+  keepalive?: boolean,
+): Promise<Reply<T>> {
+  const response = await fetch(`/__fleet/api/${kind}/${encodeURIComponent(name)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+    keepalive,
+  });
+  if (response.status === 401) {
+    location.reload();
+    throw new Error("Connect this browser through Fleet Gate.");
+  }
+  const text = await response.text();
+  let result: { value?: T; error?: string };
+  try {
+    result = JSON.parse(text) as { value?: T; error?: string };
+  } catch {
+    if (!response.ok) {
+      const detail = text.trim().replace(/\s+/g, " ").slice(0, 200);
+      throw new Error(detail || `The app request failed with status ${response.status}.`);
+    }
+    throw new Error("The app returned an invalid response.");
+  }
+  if (!response.ok) throw new Error(result.error || "The app request failed.");
+  const header = response.headers.get(VERSION_HEADER);
+  const version = header && /^\d+$/.test(header) ? Number(header) : undefined;
+  return { value: result.value as T, text, version };
+}
+
+// A request this old may be stuck on a dead connection, so stop waiting for it.
+const STALLED_MS = 5_000;
+
+interface Flight {
+  /** `known` when the request started. The server had already committed it. */
+  known: number;
+  generation: number;
+  losses: number;
+  startedAt: number;
+  /** Refetch if the reply has no version to compare with the event stream. */
+  verify: boolean;
+}
+
+/** One name and input, shared by every component that shows it. */
+export interface Query {
+  name: string;
+  body: string;
+  listeners: Set<(query: Query) => void>;
+  flight: Flight | null;
+  /** Another refresh was asked for while `flight` was running. */
+  again: boolean;
+  /** Newest pushed data version this query must include. */
+  need: number;
+  /** Data version of `text`, when the server reported one. */
+  have: number | undefined;
+  losses: number;
+  requested: number;
+  settled: number;
+  text: string | undefined;
+  error: Error | null;
+}
+
+const queries = new Map<string, Query>();
+/** Newest data version this page has seen committed. */
+let known = 0;
+/** Changes when versions start over, such as when an app moves computers. */
+let generation = 0;
+/** Counts lost event streams, during which changes are not pushed. */
+let losses = 0;
+
+function start(query: Query, verify = false): void {
+  const request = ++query.requested;
+  const flight: Flight = { known, generation, losses, startedAt: Date.now(), verify };
+  query.flight = flight;
+  query.again = false;
+  const settle = (reply: Reply<unknown> | null, error: Error | null) => {
+    const version = reply?.version;
+    const covered = flight.generation === generation ? Math.max(flight.known, version ?? 0) : -1;
+    if (request > query.settled) {
+      query.settled = request;
+      query.losses = flight.losses;
+      query.have = version === undefined || covered < 0 ? undefined : covered;
+      if (reply) query.text = reply.text;
+      query.error = error;
+      for (const listener of [...query.listeners]) listener(query);
+    }
+    if (query.flight !== flight) return;
+    query.flight = null;
+    if (!query.listeners.size) return;
+    if (
+      query.again ||
+      covered < query.need ||
+      (version === undefined ? flight.verify : covered < known)
+    ) {
+      start(query);
+    }
+  };
+  send("queries", query.name, query.body).then(
+    (reply) => settle(reply, null),
+    (error: unknown) => settle(null, error instanceof Error ? error : new Error(String(error))),
+  );
+}
+
+function pending(query: Query): Flight | null {
+  const { flight } = query;
+  return flight && Date.now() - flight.startedAt < STALLED_MS ? flight : null;
+}
+
+/** Fetch now, or once more after the running request, which may predate the change. */
+function refresh(query: Query): void {
+  if (pending(query)) query.again = true;
+  else start(query);
+}
+
+/** Refresh only if neither the result nor the running request includes `version`. */
+function catchUp(query: Query, version: number): void {
+  const flight = query.flight;
+  if (flight ? flight.known >= version : (query.have ?? -1) >= version) return;
+  query.need = Math.max(query.need, version);
+  if (!pending(query)) start(query);
+}
+
+let lastPushed = 0;
+
+function onPush(type: string | undefined, version: number | undefined): void {
+  if (version === undefined) {
+    if (type === "data") for (const query of queries.values()) refresh(query);
+    return;
+  }
+  const restarted = version < lastPushed;
+  lastPushed = version;
+  if (restarted) {
+    generation++;
+    known = version;
+    for (const query of queries.values()) {
+      query.need = 0;
+      query.have = undefined;
+      refresh(query);
+    }
+    return;
+  }
+  known = Math.max(known, version);
+  for (const query of queries.values()) {
+    // The first event on a stream reports its version even when nothing changed.
+    // A running request compares itself with `known` when it settles.
+    if (type === "data" || (!query.flight && query.have !== undefined)) catchUp(query, version);
+  }
+}
+
+function onReconnect(): void {
+  for (const query of queries.values()) {
+    const flight = pending(query);
+    // Requests made since the stream was lost are checked against the version
+    // that the new stream reports first.
+    if (flight?.losses === losses) flight.verify = true;
+    else if (flight || query.have === undefined || query.losses !== losses) refresh(query);
+  }
+}
+
+interface FleetPageState {
+  revision?: string | null;
+  events?: EventSource;
+}
+
+function fleetEvents(): EventSource {
+  const target = window as Window & { __fleet?: FleetPageState };
+  if (!target.__fleet?.events) {
+    target.__fleet = {
+      ...target.__fleet,
+      events: new EventSource("/__fleet/events"),
+    };
+  }
+  return target.__fleet.events!;
+}
+
+let wiredSource: EventSource | null = null;
+let sourceWasOpen = false;
+let sourceLost = false;
+let visibilityWired = false;
+
+export function wireEvents(): void {
+  const source = fleetEvents();
+  if (!visibilityWired) {
+    visibilityWired = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        // Requests from before the page was suspended may never finish.
+        for (const query of queries.values()) start(query);
+      }
+    });
+  }
+  if (wiredSource === source) return;
+  wiredSource = source;
+  sourceWasOpen = source.readyState === 1;
+  source.addEventListener("error", () => {
+    if (!sourceLost) losses++;
+    sourceLost = true;
+  });
+  source.addEventListener("open", () => {
+    if (sourceWasOpen) {
+      if (!sourceLost) losses++;
+      onReconnect();
+    }
+    sourceWasOpen = true;
+    sourceLost = false;
+  });
+  source.addEventListener("message", (event) => {
+    try {
+      const state = JSON.parse(event.data) as { type?: string; dataVersion?: number };
+      onPush(state.type, state.dataVersion);
+    } catch {
+      // Keepalive comments and malformed intermediary frames carry no data.
+    }
+  });
+}
+
+export function subscribe(
+  name: string,
+  body: string,
+  listener: (query: Query) => void,
+): () => void {
+  const key = `${name}:${body}`;
+  let query = queries.get(key);
+  if (!query) {
+    query = {
+      name,
+      body,
+      listeners: new Set(),
+      flight: null,
+      again: false,
+      need: 0,
+      have: undefined,
+      losses,
+      requested: 0,
+      settled: 0,
+      text: undefined,
+      error: null,
+    };
+    queries.set(key, query);
+  }
+  const current = query;
+  current.listeners.add(listener);
+  // Components that mount together share one request.
+  if (pending(current)?.known !== known) refresh(current);
+  return () => {
+    current.listeners.delete(listener);
+    if (!current.listeners.size) queries.delete(key);
+  };
+}
+
+/** Refresh on a timer, unless a request is already running. */
+export function poll(name: string, body: string): void {
+  const query = queries.get(`${name}:${body}`);
+  if (query && document.visibilityState === "visible" && !pending(query)) start(query);
+}
+
+/** Refresh after this page's own change. */
+export function invalidateQueries(
+  names: string[] | false | undefined,
+  version: number | undefined,
+): void {
+  if (version !== undefined) known = Math.max(known, version);
+  if (names === false) return;
+  for (const query of queries.values()) {
+    if (names && !names.includes(query.name)) continue;
+    // The pushed event for this change may have refreshed the query already.
+    if (version === undefined) refresh(query);
+    else catchUp(query, version);
+  }
+}
