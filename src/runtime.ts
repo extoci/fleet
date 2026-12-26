@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { open } from "node:fs/promises";
+import { link, lstat, mkdir, open, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
@@ -39,13 +39,13 @@ import {
 interface SignatureResult {
   stamp: string;
   publicRoot: string;
-  publicFiles: string[];
+  publicFiles: Map<string, string>;
   publicInputs: string[];
 }
 
 function signature(directory: string): SignatureResult {
   const files: string[] = [];
-  const publicFiles: string[] = [];
+  const publicFiles = new Map<string, string>();
   const publicRoot = path.join(directory, "public");
   const publicInputs = [publicRoot];
 
@@ -68,7 +68,7 @@ function signature(directory: string): SignatureResult {
         files.push(`${file}:${stat.mtimeMs}:${stat.size}${changed}`);
         if (isPublic) {
           publicInputs.push(file);
-          publicFiles.push(file);
+          publicFiles.set(file, `${stat.ino}:${stat.mtimeMs}:${stat.size}:${stat.ctimeMs}`);
         }
       }
       if (files.length > 10000) {
@@ -85,33 +85,90 @@ function signature(directory: string): SignatureResult {
   return { stamp, publicRoot, publicFiles, publicInputs };
 }
 
-async function snapshotPublic(dir: string, root: string, files: string[]): Promise<void> {
-  const target = path.join(dir, "public");
-  if (!files.length || fs.existsSync(target)) return;
-  const staging = fs.mkdtempSync(path.join(dir, ".public-"));
+type PublicStamps = Record<string, string>;
+
+function publicStamps(dir: string): PublicStamps {
   try {
-    for (const file of files) {
-      const flags =
-        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
-      const source = await open(file, flags);
+    return JSON.parse(fs.readFileSync(path.join(dir, "public.json"), "utf8")) || {};
+  } catch {
+    // Builds from before this file existed are copied in full.
+    return {};
+  }
+}
+
+// Link the last build's own copy when the source file has not changed. Builds
+// never link to the live file, which could be edited in place after publishing.
+async function reusePublic(from: string, output: string, stamp: string): Promise<boolean> {
+  try {
+    const copy = await lstat(from);
+    if (!copy.isFile() || copy.size !== Number(stamp.split(":")[2])) return false;
+    await link(from, output);
+    return true;
+  } catch {
+    // The old copy is gone or this filesystem has no hard links.
+    return false;
+  }
+}
+
+async function copyPublic(file: string, output: string): Promise<void> {
+  const flags =
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  const source = await open(file, flags);
+  try {
+    const opened = await source.stat();
+    const current = fs.lstatSync(file);
+    if (
+      !opened.isFile() ||
+      opened.dev !== current.dev ||
+      opened.ino !== current.ino ||
+      fs.realpathSync(file) !== file
+    ) {
+      throw new Error("A public file changed during the build.");
+    }
+    await pipeline(source.createReadStream(), fs.createWriteStream(output, { mode: 0o600 }));
+  } finally {
+    await source.close();
+  }
+}
+
+async function snapshotPublic(
+  dir: string,
+  root: string,
+  files: Map<string, string>,
+  previous: string | null,
+): Promise<void> {
+  const target = path.join(dir, "public");
+  if (!files.size || fs.existsSync(target)) return;
+  const last = previous ? publicStamps(previous) : {};
+  const staging = fs.mkdtempSync(path.join(dir, ".public-"));
+  const stamps: PublicStamps = {};
+  const queue = [...files];
+  let failed = false;
+  const work = async () => {
+    for (let next = queue.pop(); next && !failed; next = queue.pop()) {
+      const [file, stamp] = next;
+      const name = path.relative(root, file);
+      const output = path.join(staging, name);
       try {
-        const opened = await source.stat();
-        const current = fs.lstatSync(file);
-        if (
-          !opened.isFile() ||
-          opened.dev !== current.dev ||
-          opened.ino !== current.ino ||
-          fs.realpathSync(file) !== file
-        ) {
-          throw new Error("A public file changed during the build.");
-        }
-        const output = path.join(staging, path.relative(root, file));
-        fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
-        await pipeline(source.createReadStream(), fs.createWriteStream(output, { mode: 0o600 }));
-      } finally {
-        await source.close();
+        await mkdir(path.dirname(output), { recursive: true, mode: 0o700 });
+        const reused =
+          previous !== null &&
+          last[name] === stamp &&
+          (await reusePublic(path.join(previous, "public", name), output, stamp));
+        if (!reused) await copyPublic(file, output);
+        stamps[name] = stamp;
+      } catch (error) {
+        failed = true;
+        throw error;
       }
     }
+  };
+  try {
+    // Let every worker stop before the staging directory is removed.
+    const results = await Promise.allSettled(Array.from({ length: 16 }, work));
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
+    write(path.join(dir, "public.json"), stamps);
     fs.renameSync(staging, target);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
@@ -256,6 +313,7 @@ export class Runtime {
   closed: boolean;
   ticking: boolean;
   terminations: Map<string, Promise<number>>;
+  pruning: Set<Promise<void>>;
   runningJobs: Map<string, Promise<void>>;
   runningEvents: Map<string, Promise<void>>;
   revisionListeners: Set<(app: LocalAppState) => void>;
@@ -270,6 +328,7 @@ export class Runtime {
     this.closed = false;
     this.ticking = false;
     this.terminations = new Map();
+    this.pruning = new Set();
     this.runningJobs = new Map();
     this.runningEvents = new Map();
     this.revisionListeners = new Set();
@@ -485,6 +544,7 @@ export class Runtime {
     app.checked = stamp;
     const dir = path.join(this.home, "builds", app.id, stamp);
     app.building = (async () => {
+      let snapshot: Promise<void> | undefined;
       try {
         const clientEntry = path.join(app.directory, "client", "index.tsx");
         const hasClient = fs.existsSync(clientEntry);
@@ -542,6 +602,7 @@ export class Runtime {
         // save-to-serve critical path.
         const brotli = promisify(zlib.brotliCompress);
         const gzip = promisify(zlib.gzip);
+        snapshot = snapshotPublic(dir, publicRoot, publicFiles, app.buildDir);
         const [operations] = await Promise.all([
           this.validate(path.join(dir, "server.mjs")),
           Promise.all(
@@ -557,7 +618,7 @@ export class Runtime {
               write(`${file}.gz`, gz);
             }),
           ),
-          snapshotPublic(dir, publicRoot, publicFiles),
+          snapshot,
         ]);
         if (this.closed) return false;
         const metaInputs = [
@@ -581,7 +642,7 @@ export class Runtime {
           jobs: current.jobs || [],
           operations,
           head: headMetadata(current),
-          hasPublic: publicFiles.length > 0,
+          hasPublic: publicFiles.size > 0,
           hasClient,
           hasCss: clientBuffers.some((output) => output.name === "app.css"),
         };
@@ -594,25 +655,14 @@ export class Runtime {
           buildFailures: 0,
           buildRetryAt: 0,
         });
-        const parent = path.dirname(dir);
-        const older = fs
-          .readdirSync(parent, { withFileTypes: true })
-          .filter((e) => e.isDirectory() && e.name !== stamp)
-          .map((e) => ({
-            name: e.name,
-            time: fs.statSync(path.join(parent, e.name)).mtimeMs,
-          }))
-          .sort((a, b) => b.time - a.time);
-        for (const old of older.slice(2)) {
-          fs.rmSync(path.join(parent, old.name), {
-            recursive: true,
-            force: true,
-          });
-        }
+        this.pruneBuilds(dir);
         this.log(app.id, `Build ${stamp.slice(0, 8)} ready`);
         for (const listener of this.revisionListeners) listener(app);
         return true;
       } catch (error) {
+        // Still copying, it would recreate the directory and leave a partial
+        // snapshot for the retry of this revision to publish.
+        await snapshot?.catch(() => undefined);
         if (app.revision !== stamp) {
           fs.rmSync(dir, { recursive: true, force: true });
         }
@@ -647,6 +697,35 @@ export class Runtime {
       app.building = null;
     });
     return app.building;
+  }
+
+  // Delete old builds in the background: a large public directory takes long
+  // enough to hold up requests to every app.
+  pruneBuilds(current: string): void {
+    const parent = path.dirname(current);
+    const entries = fs.readdirSync(parent, { withFileTypes: true }).filter((e) => e.isDirectory());
+    // Left by a daemon that stopped partway through deleting them.
+    const removed = entries.filter((e) => e.name.startsWith(".")).map((e) => e.name);
+    const older = entries
+      .filter((e) => !e.name.startsWith(".") && e.name !== path.basename(current))
+      .map((e) => ({ name: e.name, time: fs.statSync(path.join(parent, e.name)).mtimeMs }))
+      .sort((a, b) => b.time - a.time);
+    for (const old of older.slice(2)) {
+      // Move it aside first so a new build can use the same revision right away.
+      const aside = `.old-${randomUUID()}`;
+      try {
+        fs.renameSync(path.join(parent, old.name), path.join(parent, aside));
+        removed.push(aside);
+      } catch {
+        // Windows refuses while a file is open. The next build tries again.
+      }
+    }
+    for (const name of removed) {
+      const pruning = rm(path.join(parent, name), { recursive: true, force: true })
+        .catch(() => undefined)
+        .finally(() => this.pruning.delete(pruning));
+      this.pruning.add(pruning);
+    }
   }
 
   async settleBuild(app: LocalAppState): Promise<boolean> {
@@ -1283,6 +1362,7 @@ export class Runtime {
       this.unload(app);
     }
     await Promise.allSettled([...this.apps.values()].map((app) => app.building).filter(Boolean));
+    await Promise.allSettled(this.pruning);
     await Promise.allSettled(this.runningJobs.values());
     await Promise.allSettled(this.runningEvents.values());
     await Promise.allSettled(this.terminations.values());
