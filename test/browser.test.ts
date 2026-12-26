@@ -210,9 +210,32 @@ if (useState !== preactUseState || reactRender !== compatRender)
       false,
     );
     assert.equal(await gateName.textContent(), "notes");
+    const opening: string[] = [];
+    const record = (request: { url: () => string }) =>
+      opening.push(new URL(request.url()).pathname);
+    page.on("request", record);
     await page.goto(`https://notes.fleet:${daemon.httpsPort}/`);
     await page.getByText("My phone can use this app.", { exact: true }).waitFor();
+    page.off("request", record);
+    // The first query gets the page's open connection instead of waiting for a new one.
+    const firstQuery = opening.indexOf("/__fleet/api/queries/notes");
+    const stream = opening.indexOf("/__fleet/events");
+    assert.ok(firstQuery >= 0 && (stream === -1 || firstQuery < stream), opening.join(" "));
     assert.deepEqual(errors, []);
+
+    // An app that fails to start still opens the stream, so fixing it reloads the page.
+    const working = fs.readFileSync(client, "utf8");
+    write(client, 'throw new Error("Broken at startup");');
+    await page.waitForFunction(() => document.getElementById("app")?.childElementCount === 0);
+    await page.waitForFunction(
+      () =>
+        (window as unknown as { __fleet: { events?: EventSource } }).__fleet.events?.readyState ===
+        1,
+    );
+    write(client, working);
+    await page.getByText("My phone can use this app.", { exact: true }).waitFor();
+    assert.ok(errors.every((message: string) => message.includes("Broken at startup")));
+    errors.length = 0;
 
     const reports = ["Browser exception", "Browser rejection"].map((message) =>
       page.waitForResponse(
@@ -497,6 +520,11 @@ if (useState !== preactUseState || reactRender !== compatRender)
       }, dispatch);
       assert.deepEqual(await requestNames(), activeQueries);
     };
+    await page.waitForFunction(
+      () =>
+        (window as unknown as { __fleet: { events?: EventSource } }).__fleet.events?.readyState ===
+        1,
+    );
     await expectRefresh("data");
     await expectRefresh("visibility");
     await expectRefresh("reconnect");

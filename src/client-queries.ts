@@ -172,10 +172,12 @@ function onReconnect(): void {
 interface FleetPageState {
   revision?: string | null;
   events?: EventSource;
+  connect?: () => EventSource;
 }
 
 function fleetEvents(): EventSource {
   const target = window as Window & { __fleet?: FleetPageState };
+  if (target.__fleet?.connect) return target.__fleet.connect();
   if (!target.__fleet?.events) {
     target.__fleet = {
       ...target.__fleet,
