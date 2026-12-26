@@ -179,6 +179,16 @@ function publicAsset(
   };
 }
 
+// The app document also answers unknown paths, so ignore anything that is not a
+// person opening the page. Older browsers send no Sec-Fetch headers.
+function isPageNavigation(request: IncomingMessage): boolean {
+  if (request.method !== "GET") return false;
+  if ((request.headers["sec-fetch-dest"] ?? "document") !== "document") return false;
+  return !["sec-purpose", "purpose", "x-moz"].some((name) =>
+    String(request.headers[name] ?? "").includes("prefetch"),
+  );
+}
+
 function sendPublic(
   response: ServerResponse,
   asset: PublicAsset,
@@ -1327,6 +1337,12 @@ export async function start(home: string, options: StartOptions = {}) {
         undefined,
         notice ? clearTrustNotice : {},
       );
+      if (isPageNavigation(request)) {
+        if (!isPeerApp(app)) runtime.prewarm(app);
+        // Computers on an older Fleet refuse this and start the worker on the
+        // first query, as before.
+        else if (app.online) peers.call(app, "warm").catch(() => {});
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       runtime.log("daemon", message);
@@ -1745,6 +1761,11 @@ export async function start(home: string, options: StartOptions = {}) {
                     args.input,
                   ),
                 });
+                return;
+              }
+              if (method === "warm") {
+                runtime.prewarm(app);
+                json(response, 200, { warming: true });
                 return;
               }
               if (method === "asset" && typeof args.publicPath === "string") {

@@ -456,6 +456,10 @@ test("one Gate and gateway serve apps from another computer with a pinned root a
     /The name media is already in use in Fleet/,
   );
   const auth = await signin(gateway, ca, "remote-notes");
+  const checkout = node.runtime.find("remote-notes")!;
+  assert.equal((await request(gateway, ca, "remote-notes.fleet", "/", auth)).status, 200);
+  // Opening the page starts the worker on the computer that hosts the app.
+  await until(() => checkout.worker && !checkout.warming);
   const response = await request(
     gateway,
     ca,
