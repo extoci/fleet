@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { checkContent, pageSlugs, routeFor } from './check-content.mjs';
+import { checkContent, pageSlugs, projectRoot, routeFor } from './check-content.mjs';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-content-'));
@@ -70,4 +70,9 @@ test('rejects orphaned pages', (t) => {
   const { root } = fixture(t);
   fs.writeFileSync(path.join(root, 'pages', 'orphan.mdx'), '# Orphan');
   assert.throws(() => checkContent(root), /Every page must be in navigation/);
+});
+
+test('installs skip the coding-agent binaries Holocron depends on', () => {
+  const lock = fs.readFileSync(path.join(projectRoot, 'bun.lock'), 'utf8');
+  assert(!lock.includes('"@opencode/cli-'), 'stubs/opencode-cli must replace @opencode/cli');
 });
