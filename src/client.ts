@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { invalidateQueries, poll, send, subscribe, wireEvents } from "./client-queries.ts";
+import { useCallback, useEffect, useReducer, useRef } from "preact/hooks";
+import { invalidateQueries, peek, poll, send, subscribe, wireEvents } from "./client-queries.ts";
 
 export async function call<T = unknown>(
   kind: "queries" | "mutations",
@@ -10,30 +10,44 @@ export async function call<T = unknown>(
   return (await send<T>(kind, name, JSON.stringify(input), keepalive)).value;
 }
 
+interface Shown<T> {
+  key: string;
+  text: string | undefined;
+  state: { data: T | undefined; error: Error | null };
+}
+
+// Parse per component so one that edits its data cannot affect another.
+function show<T>(key: string, text: string | undefined): Shown<T> {
+  const data = text === undefined ? undefined : (JSON.parse(text) as { value: T }).value;
+  return { key, text, state: { data, error: null } };
+}
+
 export function useQuery<T = unknown>(
   name: string,
   input: unknown = null,
   { pollMs = false }: { pollMs?: number | false } = {},
 ): { data: T | undefined; error: Error | null } {
-  const [state, setState] = useState<{ data: T | undefined; error: Error | null }>({
-    data: undefined,
-    error: null,
-  });
-  const shown = useRef<string | undefined>(undefined);
+  const [, render] = useReducer((count: number) => count + 1, 0);
   const encoded = JSON.stringify(input);
+  const key = `${name}:${encoded}`;
+  const shown = useRef<Shown<T> | null>(null);
+  // Start from this query's last result, never from another query's.
+  if (shown.current?.key !== key) shown.current = show(key, peek(name, encoded));
   useEffect(() => {
-    const unsubscribe = subscribe(name, encoded, (query) => {
-      const { text, error } = query;
+    const unsubscribe = subscribe(name, encoded, ({ text, error }) => {
+      const current = shown.current;
+      if (current?.key !== key) return;
       if (error) {
-        setState((s) => ({ ...s, error }));
-      } else if (text !== undefined && text !== shown.current) {
-        shown.current = text;
-        // Parse per component so one that edits its data cannot affect another.
-        setState({ data: (JSON.parse(text) as { value: T }).value, error: null });
+        shown.current = { ...current, state: { data: current.state.data, error } };
+      } else if (text !== current.text) {
+        shown.current = show(key, text);
+      } else if (current.state.error) {
+        shown.current = { ...current, state: { data: current.state.data, error: null } };
       } else {
         // Unchanged data keeps its identity and does not render again.
-        setState((s) => (s.error ? { ...s, error: null } : s));
+        return;
       }
+      render(undefined);
     });
     // Every query in this render goes out before the event stream takes a connection.
     queueMicrotask(wireEvents);
@@ -43,7 +57,7 @@ export function useQuery<T = unknown>(
       unsubscribe();
     };
   }, [name, encoded, pollMs]);
-  return state;
+  return shown.current.state;
 }
 
 export function useMutation<T = unknown, Input = unknown>(

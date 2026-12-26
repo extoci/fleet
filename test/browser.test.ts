@@ -403,6 +403,55 @@ if (useState !== preactUseState || reactRender !== compatRender)
     assert.equal(await page.getByText("Saved with Fleet UI", { exact: true }).count(), 0);
     assert.deepEqual(errors, []);
 
+    write(
+      client,
+      `
+      import { render } from "preact";
+      import { useState } from "preact/hooks";
+      import { useQuery } from "fleet/client";
+      const seen = [];
+      window.seen = seen;
+      function View({ query, input }) {
+        const { data, error } = useQuery(query, input);
+        seen.push(data ? data.length : error ? "error" : "loading");
+        return <output>{data ? data.length : error ? "error" : "loading"}</output>;
+      }
+      function App() {
+        const [view, setView] = useState({ query: "notes", input: 1 });
+        const go = (query, input) => () => {
+          seen.length = 0;
+          setView({ query, input });
+        };
+        return <main>
+          <View {...view} />
+          <button onClick={go("notes", 1)}>One</button>
+          <button onClick={go("notes", 2)}>Two</button>
+          <button onClick={go("missing", 1)}>Missing</button>
+        </main>;
+      }
+      render(<App />, document.getElementById("app"));
+      `,
+    );
+    await page.getByRole("button", { name: "Two" }).waitFor();
+    const output = page.locator("output");
+    const settled = () => output.filter({ hasNotText: "loading" }).waitFor();
+    const seen = () => page.evaluate(() => (window as unknown as { seen: unknown[] }).seen);
+    await settled();
+    await page.waitForFunction(
+      () =>
+        (window as unknown as { __fleet: { events: EventSource } }).__fleet.events.readyState === 1,
+    );
+    await page.getByRole("button", { name: "Two" }).click();
+    await settled();
+    assert.deepEqual(await seen(), ["loading", 1], "another input's data must never show");
+    await page.getByRole("button", { name: "Missing" }).click();
+    await settled();
+    assert.deepEqual(await seen(), ["loading", "error"]);
+    const revalidated = page.waitForResponse((response) => response.url().endsWith("/notes"));
+    await page.getByRole("button", { name: "One" }).click();
+    await revalidated;
+    assert.deepEqual(await seen(), [1], "a view that comes back must not show loading");
+
     await page.addInitScript(() => {
       const win = window as unknown as {
         requests: Array<{ route: string; keepalive?: boolean }>;
