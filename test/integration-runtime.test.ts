@@ -424,7 +424,8 @@ test("one Gate and gateway serve apps from another computer with a pinned root a
       joinToken: invite.token,
     },
   });
-  const node = await start(nodeHome, { nodePort: 0, adminPort: 0 });
+  // Without heartbeats, only the changes themselves can reach the gateway.
+  const node = await start(nodeHome, { nodePort: 0, adminPort: 0, announceMs: 60_000 });
   nodeRef.current = node;
   const registeredPeers = read<PeerRecord[]>(path.join(home, "peers.json"), []);
   assert.equal(registeredPeers.length, 1);
@@ -588,6 +589,22 @@ test("one Gate and gateway serve apps from another computer with a pinned root a
   const nodeApp = node.runtime.find("remote-notes")!;
   assert.ok(fs.existsSync(path.join(nodeHome, "data", nodeApp.id, "app.sqlite")));
   assert.equal(fs.existsSync(path.join(home, "data", nodeApp.id)), false);
+  const reload = await streamEvents(gateway, ca, "remote-notes.fleet", auth);
+  try {
+    await until(() => reload.events.length > 0);
+    assert.equal(reload.events[0].revision, peerRevision);
+    fs.appendFileSync(remoteClient, "\nconsole.log('edited');\n");
+    nodeApp.dirty = true;
+    await node.runtime.build(nodeApp);
+    assert.notEqual(nodeApp.revision, peerRevision);
+    await until(() =>
+      reload.events.some(
+        (event) => event.type === "revision" && event.revision === nodeApp.revision,
+      ),
+    );
+  } finally {
+    reload.close();
+  }
   await node.close();
   nodeRef.current = undefined;
   assert.deepEqual(await runCli(home, "peers", "remove", registered.id), {
