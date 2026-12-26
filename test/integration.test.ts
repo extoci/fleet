@@ -565,3 +565,45 @@ test("waking an idle app waits for its previous worker to exit", async () => {
   }
   assert.deepEqual(notes, [saved]);
 });
+
+test("operation results reach HTTP callers as valid JSON and errors keep their status", async () => {
+  const { project, daemon, ca } = await fixture({ pollMs: 3_600_000 });
+  const { runtime } = daemon;
+  const app = runtime.find("notes")!;
+  fs.writeFileSync(
+    path.join(project, "server", "index.ts"),
+    `export default { queries: {
+      nothing: () => undefined,
+      text: () => "line\\u2028break \\"quoted\\" \\ud83d\\ude80",
+      rows: () => ({ at: new Date(0), skipped: undefined, list: [1, null, { ok: true }] }),
+      broken: () => { throw new Error("Not today"); },
+      blank: () => { throw new Error(""); },
+    } };`,
+  );
+  app.dirty = true;
+  assert.ok(await runtime.settleBuild(app));
+  assert.equal(app.buildError, null);
+  const auth = await signin(daemon, ca);
+  const query = (name: string) =>
+    request(daemon, ca, "notes.fleet", `/__fleet/api/queries/${name}`, {
+      ...auth,
+      method: "POST",
+      data: "null",
+    });
+  const expected = {
+    nothing: null,
+    text: 'line\u2028break "quoted" 🚀',
+    rows: { at: "1970-01-01T00:00:00.000Z", list: [1, null, { ok: true }] },
+  };
+  for (const [name, value] of Object.entries(expected)) {
+    const response = await query(name);
+    assert.equal(response.status, 200, response.text);
+    assert.match(String(response.headers["content-type"]), /^application\/json/);
+    assert.deepEqual(JSON.parse(response.text), { value });
+    assert.deepEqual(await runtime.call(app, "queries", name, null), value);
+  }
+  const broken = await query("broken");
+  assert.equal(broken.status, 500);
+  assert.deepEqual(JSON.parse(broken.text), { error: "Not today" });
+  assert.equal((await query("blank")).status, 500);
+});

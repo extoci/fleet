@@ -152,7 +152,7 @@ async function run(message: WorkerMessage): Promise<void> {
         ...(emitted.length ? { emitted, depth: event ? event.depth + 1 : 0 } : {}),
       });
     }
-    parentPort?.postMessage({ id, value: JSON.parse(encoded) });
+    parentPort?.postMessage({ id, encoded });
   } catch (error) {
     if (transaction) writeDb.exec("ROLLBACK");
     throw error;

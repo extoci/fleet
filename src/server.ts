@@ -271,6 +271,10 @@ export function encodings(header = ""): Set<string> {
 const json = (res: ServerResponse, status: number, data: unknown) =>
   send(res, status, JSON.stringify(data), "application/json");
 
+// An operation result that is already JSON text.
+const jsonValue = (res: ServerResponse, encoded: string) =>
+  send(res, 200, `{"value":${encoded}}`, "application/json");
+
 const redirect = (res: ServerResponse, target: string, cookie?: string | string[]) =>
   send(res, 303, "", "text/plain", {
     Location: target,
@@ -1133,14 +1137,16 @@ export async function start(home: string, options: StartOptions = {}) {
         }
         const input: unknown = JSON.parse(await body(request));
         const kind = operation[1] as OperationKind;
-        const value = isPeerApp(app)
-          ? (
-              (await peers.call(app, "call", { kind, name: operation[2], input })) as {
-                value: unknown;
-              }
-            ).value
-          : await runtime.call(app, kind, operation[2], input);
-        json(response, 200, { value });
+        if (isPeerApp(app)) {
+          const { value } = (await peers.call(app, "call", {
+            kind,
+            name: operation[2],
+            input,
+          })) as { value: unknown };
+          json(response, 200, { value });
+        } else {
+          jsonValue(response, await runtime.callEncoded(app, kind, operation[2], input));
+        }
         return;
       }
       if (url.pathname.startsWith("/__fleet/")) {
@@ -1737,14 +1743,15 @@ export async function start(home: string, options: StartOptions = {}) {
                 return;
               }
               if (method === "call") {
-                json(response, 200, {
-                  value: await runtime.call(
+                jsonValue(
+                  response,
+                  await runtime.callEncoded(
                     app,
                     args.kind as OperationKind,
                     String(args.name || ""),
                     args.input,
                   ),
-                });
+                );
                 return;
               }
               if (method === "asset" && typeof args.publicPath === "string") {
