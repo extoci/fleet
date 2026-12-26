@@ -24,12 +24,16 @@ Root (`@extoci/fleet`) and `web/` (`@extoci/fleet-web`, `fleet.extoci.lol`) are 
 ### Root package (`/`)
 
 ```sh
+bun run verify                    # everything below at once; run this before handoff
+bun test ./test/<file>.test.ts    # one file while iterating
 bun run typecheck
 bun run format:check
 bun run lint -- --max-warnings 0
-bun test ./test
+bun run test                      # full suite, files in parallel like CI
 ```
 
+- `bun run verify` uses a temporary `FLEET_V2_HOME`, prints full output only for checks that fail, and on Linux finds Chromium and `certutil` for the browser tests. If it notes that browser tests were skipped, they still need a run for the changes listed under Verification.
+- Don't run the full suite with a bare `bun test ./test`: it runs files one at a time, which takes several times longer and can hit per-test timeouts.
 - `src/cli.ts` runs directly under Bun. Keep explicit `.ts` import extensions, use `with { type: "json" }` for JSON imports, and keep runtime dependencies free of native addons.
 - Always run lint via `bun run lint -- --max-warnings 0` (`scripts/lint.ts` probes native `bun lint` and falls back to `bunx bun@canary lint` on 1.4.5; calling `bun lint` directly can recurse into the package script).
 - Run `bun run format` from the package you edited. Root `bunfig.toml` uses double quotes, width 100, and excludes `web/` and `templates/`. `web/bunfig.toml` uses single quotes and omits semicolons in TS/TSX—**never run root formatting on `web/`**. Keep `embeddedLanguageFormatting: "off"` so MDX frontmatter and fenced examples are untouched.

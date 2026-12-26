@@ -112,10 +112,11 @@ Fleet uses **Bun** across the entire repository — runtime, bundler, package ma
 
 ```sh
 bun install --frozen-lockfile
+bun run verify        # everything below at once
 bun run typecheck     # bun check --no-script
 bun run format:check  # bun fmt --no-script --check
 bun run lint          # bun lint --no-script (Bun 1.4.6+ / canary)
-bun test
+bun run test          # bun test --parallel
 ```
 
 The documentation website (`fleet.extoci.lol`) lives in [`web/`](web/README.md):
