@@ -3,8 +3,8 @@ const PAGE_POLICY = 'max-age=3600, stale-while-revalidate=86400'
 
 /**
  * Edge cache policy for a rendered page, or undefined when it must not be shared.
- * The edge keys on the URL and ignores cookies, while Holocron renders config previews and dismissed
- * banners from its own cookies and query. Only inputs known not to reach the markup are allowed, so
+ * Holocron uses cookies and query parameters for config previews and dismissed banners.
+ * Only inputs known not to reach the markup are allowed, so
  * one visitor's render never becomes everyone's.
  */
 export function edgeCacheControl(request: Request, response: Response): string | undefined {

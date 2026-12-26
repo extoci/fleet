@@ -13,7 +13,7 @@ export const app = new Spiceflow()
     if (policy) {
       response.headers.set('vercel-cdn-cache-control', policy)
       response.headers.set('cache-control', 'public, max-age=0, must-revalidate')
-      response.headers.append('vary', 'Accept')
+      response.headers.append('vary', 'Accept, Cookie, X-Spiceflow-Deployment-Id')
     }
     return response
   })

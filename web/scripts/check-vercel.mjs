@@ -71,6 +71,10 @@ try {
     assert.equal(response.status, 200, path);
     assert.match(response.headers.get('vercel-cdn-cache-control') ?? '', /^max-age=\d+/, path);
     assert.equal(response.headers.get('cache-control'), 'public, max-age=0, must-revalidate', path);
+    const vary = response.headers.get('vary')?.toLowerCase().split(/,\s*/);
+    for (const header of ['accept', 'cookie', 'x-spiceflow-deployment-id']) {
+      assert(vary?.includes(header), `${path}: vary by ${header}`);
+    }
     if (path.includes('.rsc')) {
       assert.match(response.headers.get('content-type'), /^text\/x-component/, path);
       assert(response.headers.get('x-spiceflow-deployment-id'), `${path}: deployment id`);
