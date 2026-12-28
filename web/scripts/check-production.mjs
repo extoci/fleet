@@ -60,6 +60,15 @@ try {
       !html.includes('MDX Error') && !html.includes('Internal Server Error'),
       `${route}: rendering error`,
     );
+    const stylesheets = [...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+)"/g)];
+    const css = await Promise.all(
+      stylesheets.map(async ([, href]) => {
+        const stylesheet = await request(href);
+        assert.equal(stylesheet.status, 200, href);
+        return stylesheet.text();
+      }),
+    );
+    assert(css.join('').includes('.fleet-landing'), `${route}: links style.css`);
     if (route === '/') {
       assert(html.includes('class="fleet-button"'), 'Landing CTA styles survive rendering');
       assert(html.includes('fleet-dither'), 'Landing dither canvas survives rendering');

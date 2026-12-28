@@ -5,6 +5,8 @@ import { app as docs } from '@holocron.so/vite/app'
 import { Spiceflow } from 'spiceflow'
 
 import { edgeCacheControl } from './edge-cache'
+// Holocron only links its own CSS for a custom entry, so the entry must import ours.
+import './style.css'
 
 export const app = new Spiceflow()
   .use(async ({ request }, next) => {
