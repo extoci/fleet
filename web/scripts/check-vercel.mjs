@@ -56,6 +56,11 @@ try {
       !html.includes('MDX Error') && !html.includes('Internal Server Error'),
       `${route}: render error`,
     );
+    const stylesheets = [...html.matchAll(/<link rel="stylesheet" href="(\/[^"]+)"/g)];
+    const css = await Promise.all(
+      stylesheets.map(([, href]) => readFile(join(output, 'static', href), 'utf8')),
+    );
+    assert(css.join('').includes('.fleet-landing'), `${route}: links style.css`);
     const markdownRoute = route === '/' ? '/index.md' : `${route}.md`;
     const markdown = await request(markdownRoute);
     assert.equal(markdown.status, 200, markdownRoute);
