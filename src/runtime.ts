@@ -204,7 +204,9 @@ async function snapshotPublic(
   previous: string | null,
 ): Promise<void> {
   const target = path.join(dir, "public");
-  if (!files.size || fs.existsSync(target)) return;
+  const manifest = path.join(dir, "public.json");
+  const existing = fs.existsSync(target);
+  if (!files.size || (existing && fs.existsSync(manifest))) return;
   const last = previous ? publicStamps(previous) : {};
   const staging = fs.mkdtempSync(path.join(dir, ".public-"));
   const stamps: PublicStamps = {};
@@ -234,8 +236,18 @@ async function snapshotPublic(
     const results = await Promise.allSettled(Array.from({ length: 16 }, work));
     const failure = results.find((result) => result.status === "rejected");
     if (failure) throw failure.reason;
-    write(path.join(dir, "public.json"), stamps);
-    fs.renameSync(staging, target);
+    // Older builds can have a public directory without a manifest. Keep it
+    // available until the replacement is complete, then publish the manifest last.
+    const legacy = staging + "-old";
+    if (existing) fs.renameSync(target, legacy);
+    try {
+      fs.renameSync(staging, target);
+    } catch (error) {
+      if (existing) fs.renameSync(legacy, target);
+      throw error;
+    }
+    if (existing) fs.rmSync(legacy, { recursive: true, force: true });
+    write(manifest, stamps);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }

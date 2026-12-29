@@ -150,6 +150,25 @@ test("a rebuild reuses unchanged public files without exposing them to later edi
   );
 });
 
+test("an unchanged legacy public snapshot gets a manifest on upgrade", async () => {
+  const { app, runtime } = await fixture();
+  app.watcher?.close();
+  app.watcher = null;
+  const dir = app.buildDir!;
+  const manifest = path.join(dir, "public.json");
+  const expected = JSON.parse(fs.readFileSync(manifest, "utf8"));
+  const file = path.join(dir, "public", Object.keys(expected)[0]!);
+  const original = fs.readFileSync(file);
+  fs.rmSync(manifest);
+  fs.writeFileSync(file, "stale");
+  app.checked = undefined;
+  assert.equal(await runtime.build(app), true);
+  assert.equal(app.buildError, null);
+  assert.equal(app.buildDir, dir);
+  assert.deepEqual(JSON.parse(fs.readFileSync(manifest, "utf8")), expected);
+  assert.deepEqual(fs.readFileSync(file), original);
+});
+
 test("a failed validation does not leave a partial public snapshot for its retry", async () => {
   const { app, runtime, project } = await fixture();
   app.watcher?.close();
