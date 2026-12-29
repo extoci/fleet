@@ -418,3 +418,45 @@ test("only the most recent unmounted results are kept", async () => {
   stop();
   assert.equal(store.peek("big", "null"), undefined);
 });
+
+test("a queued change gets a bounded retry even while the stream keeps pinging", async () => {
+  let time = now();
+  Date.now = () => time;
+  const { seen } = watch("notes");
+  push("data", 4);
+  store.invalidateQueries(["notes"], 4);
+  watch("tags");
+  store.invalidateQueries(["tags"], undefined);
+  watch("slow");
+  const tick = () => {
+    time += 2_000;
+    events.dispatchEvent(new Event("ping"));
+    store.checkStream();
+  };
+  tick();
+  tick();
+  assert.equal(requests.length, 3);
+  tick();
+  assert.deepEqual(sent(), ["notes", "tags", "slow", "notes", "tags"]);
+  assert.equal(requests[2].signal?.aborted, false);
+  for (let i = 0; i < 30; i++) tick();
+  assert.equal(requests.length, 5);
+  await requests[3].reply("new", 4);
+  await requests[0].reply("old", 3);
+  assert.deepEqual(seen, ['{"value":"new"}']);
+});
+
+test("the first stream state verifies older gateway replies on either side of the event", async () => {
+  watch("early");
+  watch("late");
+  watch("current");
+  await requests[0].reply("old");
+  events.dispatchEvent(new Event("open"));
+  push("state", 3);
+  await requests[1].reply("old");
+  await requests[2].reply("new", 3);
+  assert.deepEqual(sent(), ["early", "late", "current", "early", "late"]);
+  await requests[3].reply("new");
+  await requests[4].reply("new");
+  assert.equal(requests.length, 5);
+});
