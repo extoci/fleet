@@ -8,6 +8,7 @@ import { parseEnv, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import zlib from "node:zlib";
 import type { OperationKind, OperationMap } from "./app-definition.ts";
+import { mutationKey } from "./mutation-key.ts";
 import { fleetClientPlugin } from "./client-plugin.ts";
 import {
   type EmittedEvent,
@@ -913,10 +914,19 @@ export class Runtime {
     kind: OperationKind,
     name: string,
     input: unknown,
-    user: { id: string } = { id: "owner" },
-    runId?: string,
-    event?: EventMeta,
+    {
+      user = { id: "owner" },
+      runId,
+      event,
+      idempotencyKey,
+    }: {
+      user?: { id: string };
+      runId?: string;
+      event?: EventMeta;
+      idempotencyKey?: string;
+    } = {},
   ): Promise<string> {
+    if (idempotencyKey !== undefined) mutationKey(kind, idempotencyKey);
     const worker = await this.wake(app);
     if (app.worker !== worker) {
       throw new Error("App stopped or updated. The operation was not retried.");
@@ -937,7 +947,17 @@ export class Runtime {
         kind === "jobs" || kind === "events" ? 30_000 : 15_000,
       );
       app.pending.set(id, { resolve, reject, timer });
-      worker.postMessage({ id, kind, name, input, user, runId, event });
+      // An older worker must reject this kind rather than ignore the key.
+      worker.postMessage({
+        id,
+        kind: idempotencyKey === undefined ? kind : "keyedMutation",
+        name,
+        input,
+        user,
+        runId,
+        event,
+        idempotencyKey,
+      });
     });
   }
 
@@ -970,7 +990,7 @@ export class Runtime {
 
   async runJob(app: LocalAppState, job: JobSpec, key: string, runId: string): Promise<void> {
     try {
-      await this.call(app, "jobs", job.name, null, { id: "owner" }, runId);
+      await this.call(app, "jobs", job.name, null, { runId });
       this.finishJob(key, runId, () => ({
         due: Date.now() + job.everySeconds * 1000,
         lastRun: new Date().toISOString(),
@@ -1193,15 +1213,7 @@ export class Runtime {
       depth: delivery.depth,
     };
     try {
-      await this.call(
-        app,
-        "events",
-        delivery.handler,
-        delivery.payload,
-        { id: "owner" },
-        undefined,
-        event,
-      );
+      await this.call(app, "events", delivery.handler, delivery.payload, { event });
       this.finishEventDelivery(delivery.id, (current, store) => {
         store.pending = store.pending.filter((item) => item.id !== current.id);
         store.recent.unshift({

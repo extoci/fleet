@@ -125,8 +125,30 @@ if (useState !== preactUseState || reactRender !== compatRender)
         ["Geist", "Geist Pixel Square"].every((font) => loadedFonts.includes(font))
       );
     });
+    // Lose the response after SQLite commits. Only a second click should retry it.
+    await page.evaluate(() => {
+      const original = window.fetch;
+      (window as unknown as { fetch: unknown }).fetch = async (
+        ...args: Parameters<typeof fetch>
+      ) => {
+        if (!String(args[0]).endsWith("/keyed-mutations/addNote")) return original(...args);
+        window.fetch = original;
+        const response = await original(...args);
+        if (!response.ok) return response;
+        await response.text();
+        throw new Error("Lost response");
+      };
+    });
     await page.getByLabel("New note").fill("My phone can use this app.");
     await page.getByRole("button", { name: "Save note" }).click();
+    await page.getByText("Lost response").waitFor();
+    const retry = page.waitForResponse((response) =>
+      response.url().endsWith("/keyed-mutations/addNote"),
+    );
+    await page.getByRole("button", { name: "Save note" }).click();
+    const replayed = await retry;
+    assert.equal(replayed.status(), 200);
+    assert.equal((await replayed.json()).value.text, "My phone can use this app.");
     await page.getByText("My phone can use this app.", { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.isSecureContext && Boolean(crypto.subtle)), true);
     assert.equal(

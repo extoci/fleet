@@ -70,6 +70,7 @@ const { values, positionals } = parseArgs({
     "https-port": { type: "string" },
     "dns-port": { type: "string" },
     output: { type: "string" },
+    "idempotency-key": { type: "string" },
     stdout: { type: "boolean" },
     ssh: { type: "boolean" },
     host: { type: "string" },
@@ -921,7 +922,8 @@ async function main(): Promise<void> {
   }
   if (command === "call") {
     out(
-      await rpc("call", {
+      await rpc(values["idempotency-key"] === undefined ? "call" : "keyedMutation", {
+        idempotencyKey: values["idempotency-key"],
         app: args[0],
         kind: args[1],
         name: args[2],

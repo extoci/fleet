@@ -25,6 +25,8 @@ For Fleet-styled UI, import components from fleet/ui. Use AppShell and Page for 
 
 useQuery refreshes immediately when Fleet pushes a data-change event, when the tab becomes visible, and when the event stream reconnects; it does not poll on an interval by default. Pass useQuery(name, input, { pollMs }) with a positive interval only when an app explicitly needs polling. useMutation(name, { invalidate }) refreshes all active queries by default. Set invalidate to an array of query names or to false to skip the local refresh. Pass { keepalive: true } as the fourth argument to call for a small write during page unload.
 
+For manual mutation retries, pass { idempotencyKey } as the second argument to the function returned by useMutation or the fourth argument to call. Use a fresh crypto.randomUUID() for each action. Retry with the same key, operation and JSON input only. Fleet keeps the last 256 successful keyed results per app. Results over 64 KiB roll back. External effects need separate protection. Never retry an unkeyed write automatically.
+
 Put static files in public/. Set title, themeColor, icon, or manifest in fleet.json to change the HTML head — never change name or id. Use paths from the site root, such as /icon.svg, for icon and manifest.
 
 Fleet Gate handles sign-in. Do not add a separate login system.
@@ -55,6 +57,8 @@ These commands are normal app work and need no extra authorization — the daemo
 - \`fleet agent\`, \`fleet --help\`, \`fleet --version\`, \`fleet doctor\`
 - \`fleet init\`, \`fleet register\`, \`fleet list\`, \`fleet inspect\`, \`fleet logs\`, \`fleet check\`, \`fleet events\`
 - \`fleet call\`, \`fleet emit\`, and \`fleet backup --output FILE\` on the app you are working on (mutations, jobs, and events write real app data)
+
+For a mutation, \`fleet call\` accepts \`--idempotency-key KEY\`. Keep the same key and JSON for a manual retry. Never retry without the key.
 
 Run app commands on the computer that holds the checkout — \`fleet init\`, \`fleet register\`, \`fleet logs\`, \`fleet check\`, and \`fleet backup\` operate on local apps. \`fleet inspect NAME --wait\` waits for the current rebuild to settle; \`fleet logs NAME -n LINES\` chooses the line count, \`fleet logs NAME -f\` follows new lines, and \`fleet logs --daemon\` reads daemon diagnostics.
 
