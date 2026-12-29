@@ -110,6 +110,9 @@ test("a rebuild reuses unchanged public files without exposing them to later edi
   fs.writeFileSync(path.join(root, "edited.txt"), "one");
   fs.writeFileSync(path.join(root, "removed.txt"), "gone");
   fs.writeFileSync(path.join(root, "damaged.txt"), "whole");
+  fs.writeFileSync(path.join(root, "overwritten.txt"), "right");
+  const large = Buffer.alloc(256 * 1024, 42);
+  fs.writeFileSync(path.join(root, "large.bin"), large);
   const first = await rebuild();
   const same = path.join("nested", "same.txt");
   assert.notEqual(inode(first, same), inode(root, same));
@@ -121,11 +124,15 @@ test("a rebuild reuses unchanged public files without exposing them to later edi
   fs.utimesSync(path.join(root, "edited.txt"), atime, mtime);
   fs.rmSync(path.join(root, "removed.txt"));
   fs.writeFileSync(path.join(first, "damaged.txt"), "");
+  fs.writeFileSync(path.join(first, "overwritten.txt"), "wrong");
   const second = await rebuild();
   assert.equal(inode(second, same), inode(first, same));
+  assert.equal(inode(second, "large.bin"), inode(first, "large.bin"));
+  assert.deepEqual(fs.readFileSync(path.join(second, "large.bin")), large);
   assert.equal(text(second, "edited.txt"), "two");
   assert.equal(text(first, "edited.txt"), "one");
   assert.equal(text(second, "damaged.txt"), "whole");
+  assert.equal(text(second, "overwritten.txt"), "right");
   assert.equal(fs.existsSync(path.join(second, "removed.txt")), false);
 
   // Old builds are pruned, and the shared copies outlive them.
