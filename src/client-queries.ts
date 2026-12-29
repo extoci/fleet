@@ -167,7 +167,8 @@ function trimIdle(keep = isCurrent): void {
   for (const [key, query] of [...queries].reverse()) {
     if (query.listeners.size || (query.flight && keep === isCurrent)) continue;
     count++;
-    chars += query.text?.length ?? 0;
+    // The key includes the query name and serialized input.
+    chars += key.length + (query.text?.length ?? 0);
     if (!keep(query) || count > MAX_IDLE || chars > MAX_IDLE_CHARS) queries.delete(key);
   }
 }

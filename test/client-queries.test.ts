@@ -460,3 +460,15 @@ test("the first stream state verifies older gateway replies on either side of th
   await requests[4].reply("new");
   assert.equal(requests.length, 5);
 });
+
+test("idle queries share one character budget for inputs and replies", async () => {
+  events.readyState = 1;
+  const inputs = Array.from({ length: 5 }, (_, i) => JSON.stringify(i + "x".repeat(800_000)));
+  for (const body of inputs) {
+    const { stop } = watch("search", body);
+    await requests.at(-1)!.reply(1, 1);
+    stop();
+  }
+  assert.equal(store.peek("search", inputs[0]), undefined);
+  assert.equal(store.peek("search", inputs[1]), '{"value":1}');
+});
