@@ -131,8 +131,13 @@ The syntax is `fleet call APP queries|mutations|jobs OPERATION [JSON]`. Operatio
 
 ```sh
 fleet backup notes --output notes.sqlite
+fleet backups notes enable --keep 7 --copy-to /mnt/private
+fleet backups notes status --json
+fleet backups notes disable
 fleet restore notes notes.sqlite
 ```
+
+`backups` shows the daily schedule, latest verified files, ages and errors. Omit `--copy-to` for local storage only.
 
 `backup` takes a consistent SQLite snapshot while Fleet is running. `restore` requires Fleet to be stopped first and saves a copy of the previous database before replacing it. Run both on the checkout computer. See [data and jobs](/docs/data-and-jobs#back-up-and-restore).
 

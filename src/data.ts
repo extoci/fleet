@@ -4,9 +4,9 @@ import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { type RegisteredApp, read, type RunningInfo } from "./state.ts";
 
-function appFile(home: string, name: string): string {
+function appFile(home: string, name: string, expectedId?: string): string {
   const app = read<RegisteredApp[]>(path.join(home, "apps.json"), []).find((a) => a.name === name);
-  if (!app) {
+  if (!app || (expectedId && app.id !== expectedId)) {
     throw new Error("Unknown local app. Run this command on the checkout computer.");
   }
   const file = path.join(home, "data", app.id, "app.sqlite");
@@ -22,11 +22,16 @@ function removeSqliteFiles(file: string): void {
   }
 }
 
-export async function exportData(home: string, name: string, output: string): Promise<void> {
+export async function exportData(
+  home: string,
+  name: string,
+  output: string,
+  expectedId?: string,
+): Promise<void> {
   if (fs.existsSync(output)) {
     throw new Error("Output file already exists. Choose a new backup filename.");
   }
-  const source = new DatabaseSync(appFile(home, name));
+  const source = new DatabaseSync(appFile(home, name, expectedId));
   const temp = `${output}.${randomUUID()}.tmp`;
   try {
     await backup(source, temp);

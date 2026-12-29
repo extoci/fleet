@@ -70,6 +70,8 @@ const { values, positionals } = parseArgs({
     "https-port": { type: "string" },
     "dns-port": { type: "string" },
     output: { type: "string" },
+    keep: { type: "string" },
+    "copy-to": { type: "string" },
     "idempotency-key": { type: "string" },
     stdout: { type: "boolean" },
     ssh: { type: "boolean" },
@@ -976,6 +978,39 @@ async function main(): Promise<void> {
     if (args.length) throw new Error("Usage: fleet events [--json]");
     const status = await rpc<EventsStatusItem>("events");
     out(values.json ? status : formatEvents(status));
+    return;
+  }
+  if (command === "backups") {
+    if (!args[0] || args.length > 2)
+      throw new Error("Usage: fleet backups APP [enable | disable | status]");
+    const { backups } = await import("./backups.ts");
+    const result = backups(home, args[0], args[1] ?? "status", values.keep, values["copy-to"]);
+    if (values.json) out(result);
+    else {
+      const describe = (entry: typeof result.local) => {
+        const age =
+          entry.ageSeconds === null
+            ? "No verified snapshot"
+            : `${Math.floor(entry.ageSeconds / 3600)}h old`;
+        return [
+          age,
+          entry.overdue ? "overdue" : "",
+          entry.error,
+          entry.file && shortenHome(entry.file),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      };
+      out(
+        [
+          result.enabled
+            ? `Daily backups enabled. Keep ${result.keep}.`
+            : "Daily backups disabled.",
+          "Local  " + describe(result.local),
+          ...(result.copy ? ["Copy   " + describe(result.copy)] : []),
+        ].join("\n"),
+      );
+    }
     return;
   }
   if (command === "backup") {
