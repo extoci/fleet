@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "bun --bun vite --configLoader native --host 0.0.0.0",
     "build": "bun --bun vite build --configLoader native",
-    "build:vercel": "VERCEL=1 bun --bun vite build --configLoader native",
+    "build:vercel": "VERCEL=1 bun --bun vite build --configLoader native && node scripts/configure-vercel.mjs",
     "start": "node dist/rsc/index.js",
     "check": "bun scripts/check-content.mjs",
     "typecheck": "bun check --no-script",
@@ -20,6 +20,7 @@
     "format:check": "bun fmt --no-script --check",
     "test": "bun test scripts",
     "test:production": "node scripts/check-production.mjs",
+    "test:hosted": "node scripts/check-hosted.mjs",
     "test:vercel": "node scripts/check-vercel.mjs"
   },
   "dependencies": {

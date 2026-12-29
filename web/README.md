@@ -4,7 +4,7 @@ Fleet's website and documentation at **[fleet.extoci.lol](https://fleet.extoci.l
 
 ## Develop
 
-Use Bun 1.4.5+ for installs, checks, formatting, tests, and Vite. Node.js 22.x is used to serve and smoke-test the Spiceflow production and Vercel builds.
+Use Bun 1.5.0 for installs, checks, formatting, tests, and Vite. Node.js 22.x is used to serve and smoke-test the Spiceflow production and Vercel builds.
 
 ```sh
 bun install --frozen-lockfile
@@ -50,7 +50,7 @@ The production server runs on Node.js on port 3000 by default (`PORT` overrides 
 ## Deploy to Vercel
 
 1. Import `extoci/fleet` in Vercel with `main` as the production branch.
-2. Set **Root Directory** to `web`, **Framework Preset** to **Other**, and **Node.js Version** to **22.x** (leave **Output Directory** unset). `vercel.json` pins Bun 1.4.5 via `bunx` for both install and build.
+2. Set **Root Directory** to `web`, **Framework Preset** to **Other**, and **Node.js Version** to **22.x** (leave **Output Directory** unset). `vercel.json` pins Bun 1.5.0 via `bunx` for both install and build.
 3. Attach `fleet.extoci.lol` to **Production** in **Settings → Domains** and configure the CNAME record shown by Vercel.
 
 To verify the Vercel Build Output API bundle locally:
@@ -60,9 +60,11 @@ bun run build:vercel
 bun run test:vercel
 ```
 
+After deployment, run `bun run test:hosted https://<deployment>.vercel.app` with `VERCEL_AUTOMATION_BYPASS_SECRET` in the environment for protected previews. Omit the URL for production. The check warms HTML and navigation requests, verifies CDN hits and CSS, and checks that cookies, authorization and config previews stay uncached.
+
 ## Content and configuration
 
-- `server.ts` wraps Holocron so Vercel caches rendered pages at the edge. `edge-cache.ts` decides which responses are safe to share. A deploy starts a new cache.
+- `scripts/configure-vercel.mjs` gives anonymous page requests a separate CDN cache key using a Vercel request path override. Requests with cookies, authorization or a config preview keep the original path. `vercel-handler.mjs` restores the page URL before rendering. Only responses that pass `edge-cache.mjs` can enter the shared cache.
 - `docs.json` owns navigation, branding, search, and footer links.
 - `pages/index.mdx` renders `components/landing.tsx`; `pages/docs/` holds all guides.
 - `style.css` is auto-loaded by Holocron and uses its public theme tokens.

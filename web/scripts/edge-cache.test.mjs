@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { edgeCacheControl } from '../edge-cache.ts';
+import { edgeCacheControl } from '../edge-cache.mjs';
 
 const url = 'https://fleet.extoci.lol/docs/cli';
 const page = (headers = {}, status = 200) =>
@@ -17,7 +17,7 @@ test('caches rendered pages and navigation payloads at the edge', () => {
   const flight = page({ 'content-type': 'text/x-component;charset=utf-8' });
   expect(edgeCacheControl(new Request(`${url}.rsc?__rsc=`), flight)).toContain('max-age=3600');
   const themed = new Request(url, { headers: { cookie: 'color-theme=light' } });
-  expect(edgeCacheControl(themed, page())).toContain('max-age=3600');
+  expect(edgeCacheControl(themed, page())).toBeUndefined();
 });
 
 test('never shares a page rendered for one visitor', () => {
