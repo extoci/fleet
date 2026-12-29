@@ -858,16 +858,19 @@ export class Runtime {
     const source = signature(app.directory).stamp;
     if (source !== app.checked)
       throw new Error("The checkout changed. Wait for Fleet to build it.");
-    const dir = path.join(fs.realpathSync(root), target.revision);
+    const dir = path.resolve(root, target.revision);
+    // Windows can spell the same directory with a short or long name.
+    // Check each component below the build root without following links.
+    if (!(await lstat(dir)).isDirectory()) throw new Error("Invalid retained build directory.");
     const signal = AbortSignal.timeout(25000);
     const check = async (name: string, digest: string) => {
       const file = path.resolve(dir, name);
-      if (
-        !file.startsWith(dir + path.sep) ||
-        !(await lstat(file)).isFile() ||
-        (await fs.promises.realpath(file)) !== file
-      )
+      if (!file.startsWith(dir + path.sep) || !(await lstat(file)).isFile())
         throw new Error("Invalid retained build file.");
+      for (let parent = path.dirname(file); parent !== dir; parent = path.dirname(parent)) {
+        if (!(await lstat(parent)).isDirectory())
+          throw new Error("Invalid retained build directory.");
+      }
       const hash = createHash("sha256");
       await pipeline(fs.createReadStream(file), hash, { signal });
       if (hash.digest("hex") !== digest) throw new Error(`Damaged retained build file: ${name}`);
