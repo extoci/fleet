@@ -27,6 +27,8 @@ For Fleet-styled UI, import components from fleet/ui. Use AppShell and Page for 
 
 useQuery refreshes immediately when Fleet pushes a data-change event, when the tab becomes visible, and when the event stream reconnects; it does not poll on an interval by default. Pass useQuery(name, input, { pollMs }) with a positive interval only when an app explicitly needs polling. useMutation(name, { invalidate }) refreshes all active queries by default. Set invalidate to an array of query names or to false to skip the local refresh. Pass { keepalive: true } as the fourth argument to call for a small write during page unload.
 
+For manual mutation retries, pass { idempotencyKey } as the second argument to the function returned by useMutation or the fourth argument to call. Use a fresh crypto.randomUUID() for each action. Retry with the same key, operation and JSON input only. Fleet keeps the last 256 successful keyed results per app. Results over 64 KiB roll back. External effects need separate protection. Never retry an unkeyed write automatically.
+
 Put static files in public/. Set title, themeColor, icon, or manifest in fleet.json to change the HTML head — never change name or id. Use paths from the site root, such as /icon.svg, for icon and manifest.
 
 Fleet Gate handles sign-in. Do not add a separate login system.
@@ -37,7 +39,7 @@ Keep this app in git (initialize a repo here if it is not already inside one) an
 
 First-time setup: ask the user if they want to publish this repo (private by default) to their git host (e.g. GitHub). Once they answer (and after setting up the remote if they say yes), remove this "First-time setup" paragraph from this app's AGENTS.md.
 
-fleet init, fleet register, fleet agent, fleet list, fleet inspect, fleet logs, fleet check, fleet call, fleet emit, fleet events, fleet backup, fleet doctor, --help, and --version are normal app work and need no extra authorization (mutations, jobs, and emitted events write real app data). Every other subcommand — including alias, setup, daemon, gate, phone, invite, join, approve, peers, profile, restore, unregister, update, and uninstall — and direct edits under the Fleet home directory require explicit owner authorization. If a command reports Fleet is not running, tell the user — do not run fleet setup or fleet daemon yourself.
+fleet init, fleet register, fleet agent, fleet list, fleet inspect, fleet logs, fleet check, fleet call, fleet emit, fleet events, fleet backup, fleet doctor, --help, and --version are normal app work and need no extra authorization (mutations, jobs, and emitted events write real app data). Every other subcommand — including alias, setup, daemon, gate, phone, invite, join, approve, peers, profile, restore, rollback, unregister, update, and uninstall — and direct edits under the Fleet home directory require explicit owner authorization. If a command reports Fleet is not running, tell the user — do not run fleet setup or fleet daemon yourself.
 
 You are done when fleet inspect ${name} --wait reports a new revision with no error and, if an operation changed, fleet call or fleet emit exercises it. Report the change and https://${name}.fleet — no extra audits or browser checks unless asked.
 `;
@@ -58,9 +60,13 @@ These commands are normal app work and need no extra authorization — the daemo
 - \`fleet init\`, \`fleet register\`, \`fleet list\`, \`fleet inspect\`, \`fleet logs\`, \`fleet check\`, \`fleet events\`
 - \`fleet call\`, \`fleet emit\`, and \`fleet backup --output FILE\` on the app you are working on (mutations, jobs, and events write real app data)
 
+For a mutation, \`fleet call\` accepts \`--idempotency-key KEY\`. Keep the same key and JSON for a manual retry. Never retry without the key.
+
 Run app commands on the computer that holds the checkout — \`fleet init\`, \`fleet register\`, \`fleet logs\`, \`fleet check\`, and \`fleet backup\` operate on local apps. \`fleet inspect NAME --wait\` waits for the current rebuild to settle; \`fleet logs NAME -n LINES\` chooses the line count, \`fleet logs NAME -f\` follows new lines, and \`fleet logs --daemon\` reads daemon diagnostics.
 
-Do not run other \`fleet\` subcommands (\`alias\`, \`setup\`, \`daemon\`, \`gate\`, \`phone\`, \`invite\`, \`join\`, \`approve\`, \`peers\`, \`profile\`, \`restore\`, \`unregister\`, \`update\`, \`uninstall\`) or edit files under the Fleet home directory (\`~/.fleet/v2\`, or \`$FLEET_V2_HOME\`/\`$FLEET_HOME\`) unless explicitly asked. When explicitly asked to manage sign-ins, \`fleet gate sessions [--json]\` lists session IDs, hosts, devices, and timestamps, and \`fleet gate revoke ID\` revokes one session without affecting others. When explicitly asked to manage computers, \`fleet peers [--json]\` lists enrolled computers and \`fleet peers remove ID\` retires one. When explicitly asked to update Fleet, run \`fleet update\`, then run \`fleet agent --install\` to refresh any installed global \`SKILL.md\`. If a command reports that Fleet is not running, tell the user — do not start the daemon or run setup yourself.
+Do not run other \`fleet\` subcommands (\`alias\`, \`setup\`, \`daemon\`, \`gate\`, \`phone\`, \`invite\`, \`join\`, \`approve\`, \`peers\`, \`profile\`, \`restore\`, \`rollback\`, \`unregister\`, \`update\`, \`uninstall\`) or edit files under the Fleet home directory (\`~/.fleet/v2\`, or \`$FLEET_V2_HOME\`/\`$FLEET_HOME\`) unless explicitly asked. When explicitly asked to manage sign-ins, \`fleet gate sessions [--json]\` lists session IDs, hosts, devices, and timestamps, and \`fleet gate revoke ID\` revokes one session without affecting others. When explicitly asked to manage computers, \`fleet peers [--json]\` lists enrolled computers and \`fleet peers remove ID\` retires one. When explicitly asked to update Fleet, run \`fleet update\`, then run \`fleet agent --install\` to refresh any installed global \`SKILL.md\`. If a command reports that Fleet is not running, tell the user — do not start the daemon or run setup yourself.
+
+Only when explicitly asked, run \`fleet rollback NAME\` on the checkout computer to serve the previous verified build until the next edit. This keeps current data and does not change source files.
 
 When asked to link to an existing web service, run \`fleet alias NAME URL\` on the Fleet gateway. Open \`https://NAME.fleet\` to sign in and go to the configured URL. The browser needs access to that service. Use \`fleet unregister NAME\` to remove the alias.
 
