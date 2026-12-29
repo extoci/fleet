@@ -70,6 +70,9 @@ jobs:
             FLEET_NO_INSTALL_BUN=1 \
             sh ./dist/install.sh
           test "$("$temporary_home/.local/bin/fleet" --version)" = "Fleet ${GITHUB_REF_NAME#v}"
+          export HOME="$temporary_home" FLEET_V2_HOME="$temporary_home/state"
+          "$temporary_home/.local/bin/fleet" init "$temporary_home/release-test"
+          "$temporary_home/.local/bin/fleet" check release-test
           rm -rf "$temporary_home"
       - uses: actions/upload-artifact@v7
         with:
