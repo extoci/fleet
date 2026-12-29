@@ -596,6 +596,12 @@ ${fs.readFileSync(client, "utf8")}`,
           win.__fleet.events.dispatchEvent(new Event("open"));
         }
       }, dispatch);
+      // A reconnect can queue the refresh behind the previous response body.
+      await page.waitForFunction(
+        () => (window as unknown as { requests: unknown[] }).requests.length >= 4,
+        undefined,
+        { timeout: 2000 },
+      );
       assert.deepEqual(await requestNames(), activeQueries);
     };
     await page.waitForFunction(

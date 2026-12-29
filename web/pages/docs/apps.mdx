@@ -186,6 +186,8 @@ Store API keys and tokens in `.env.fleet.server` and read them with `ctx.env` in
 
 Fleet watches your checkout and bundles both the client and server with Bun whenever files change. A successful build reloads open browsers automatically (note that unsaved form input isn't preserved across reloads). A broken build leaves the previous working bundle online and writes the compiler error to `fleet logs APP`.
 
+When only known client files change and the server bundle and its inputs stay the same, Fleet can keep the worker running. An in-progress mutation can then finish while the browser reloads. Shared dependencies, server edits and changes to the server environment require a new worker. Fleet also replaces the worker if it cannot verify the dependencies.
+
 App workers wake on the first request and shut down after 30 seconds of inactivity while cached frontends stay ready. Put anything that needs to survive restarts in `ctx.db`, not module-level variables. See [data and jobs](/docs/data-and-jobs).
 
 <Warning>
