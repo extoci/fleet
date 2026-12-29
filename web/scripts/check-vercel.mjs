@@ -137,6 +137,8 @@ try {
   for (const path of ['/', '/docs/cli.rsc?__rsc=']) {
     for (const headers of [
       { cookie: 'holocron-banner-dismissed=x' },
+      { cookie: 'color-theme=light' },
+      { cookie: 'holo-config-override=a:b' },
       { authorization: 'Bearer test' },
     ]) {
       assert.notEqual(routed(path, headers).url, routed(path).url, 'Separate CDN keys');

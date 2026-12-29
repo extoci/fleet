@@ -20,6 +20,7 @@
     "format:check": "bun fmt --no-script --check",
     "test": "bun test scripts",
     "test:production": "node scripts/check-production.mjs",
+    "test:hosted": "node scripts/check-hosted.mjs",
     "test:vercel": "node scripts/check-vercel.mjs"
   },
   "dependencies": {
