@@ -3,6 +3,7 @@
 export default {
   queries: {
     notes(ctx) {
+      ctx.db.track?.();
       return ctx.db.get('notes') ?? [];
     },
   },

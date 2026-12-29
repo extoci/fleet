@@ -37,6 +37,12 @@ The result contains `items` in SQLite key order and a `cursor`. Stop when `curso
 
 The limit defaults to 50 and accepts integers from 1 to 1,000. Pages can end early to stay within 2,000,000 UTF-8 bytes. If a single entry cannot fit, the query fails. Store smaller records or read that key with `ctx.db.get`.
 
+### Skip unrelated refreshes
+
+Call `ctx.db.track()` in a query only when its result depends entirely on its input and Fleet database reads. Fleet records exact keys from `get`, including missing keys, and prefixes from `list` and `page`. Leave tracking off for time, network requests and mutable module state.
+
+A local update can skip a query when none of those reads changed. Keys stay inside the app worker. Fleet keeps up to 64 tracked results with up to 32 dependencies each. Unknown dependencies, missed versions, remote apps and reconnects use the normal refresh path. Explicit invalidation still works.
+
 ## Scheduled jobs
 
 To run work in the background, add a `jobs` entry to `fleet.json` (keeping the existing `version`, `id`, and `name` fields):

@@ -295,6 +295,7 @@ export interface LocalAppState extends RegisteredApp {
   building: Promise<boolean> | null;
   warming: Promise<Worker> | null;
   generation: number;
+  unaffected?: string[];
   workerEnv?: string;
   workerBuild?: { revision: string; fingerprint: string };
   dataVersion: number;
@@ -556,7 +557,8 @@ export class Runtime {
     };
   }
 
-  dataChanged(app: LocalAppState): void {
+  dataChanged(app: LocalAppState, unaffected?: string[]): void {
+    app.unaffected = unaffected;
     app.dataVersion++;
     // This runs before the caller gets its reply, so do not write a file for
     // every commit. Reserve a block of versions and start after it on the next
@@ -1021,6 +1023,7 @@ export class Runtime {
             operations?: OperationMap;
             log?: string;
             data?: boolean;
+            unaffected?: string[];
             emitted?: EmittedEvent[];
             depth?: number;
             id?: string;
@@ -1037,7 +1040,7 @@ export class Runtime {
             } else if (message.log) {
               this.log(app.id, message.log);
             } else if (message.data) {
-              this.dataChanged(app);
+              this.dataChanged(app, message.unaffected);
               if (message.emitted?.length) {
                 const depth = message.depth ?? 0;
                 for (const item of message.emitted) {
@@ -1106,11 +1109,13 @@ export class Runtime {
       runId,
       event,
       idempotencyKey,
+      queryToken,
     }: {
       user?: { id: string };
       runId?: string;
       event?: EventMeta;
       idempotencyKey?: string;
+      queryToken?: string;
     } = {},
   ): Promise<string> {
     if (idempotencyKey !== undefined) mutationKey(kind, idempotencyKey);
@@ -1144,6 +1149,7 @@ export class Runtime {
         runId,
         event,
         idempotencyKey,
+        queryToken,
       });
     });
   }
