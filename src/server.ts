@@ -1122,6 +1122,7 @@ export async function start(home: string, options: StartOptions = {}) {
               type,
               revision: revisionFor(),
               dataVersion: dataVersionFor(),
+              unaffected: type === "data" && !isPeerApp(app) ? app.unaffected : undefined,
             })}\n\n`,
           );
         };
@@ -1221,7 +1222,12 @@ export async function start(home: string, options: StartOptions = {}) {
           encoded = JSON.stringify(reply.value);
           if (kind === "mutations") dataVersion = reply.dataVersion;
         } else {
-          encoded = await runtime.callEncoded(app, kind, operation[2], input, { idempotencyKey });
+          const queryToken = kind === "queries" ? randomUUID() : undefined;
+          encoded = await runtime.callEncoded(app, kind, operation[2], input, {
+            idempotencyKey,
+            queryToken,
+          });
+          if (queryToken) response.setHeader("X-Fleet-Query", queryToken);
           if (kind === "mutations") dataVersion = app.dataVersion;
         }
         // Lets the page tell whether it still has to refresh after a pushed change.

@@ -1,5 +1,7 @@
 // fleet check resolves fleet/ui and its types from the installed Fleet package.
 interface FleetDb {
+  /** Opt in only when the query depends solely on its input and Fleet DB reads. */
+  track(): void;
   get<T = unknown>(key: string): T | null;
   set<T>(key: string, value: T): T;
   delete(key: string): boolean;

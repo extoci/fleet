@@ -24,6 +24,7 @@ interface WorkerMessage {
   id: string;
   kind: OperationKind | "keyedMutation";
   idempotencyKey?: string;
+  queryToken?: string;
   name: string;
   input: unknown;
   user: { id: string };
@@ -98,6 +99,30 @@ function reply(id: string, encoded: string) {
   );
 }
 
+// Keep keys inside this worker. Only opaque tokens for proven unaffected
+// reads cross the wire. Eviction or a new worker implies a full refresh.
+interface Reads {
+  keys: Set<string>;
+  prefixes: Set<string>;
+}
+const tracked = new Map<string, Reads>();
+
+function unaffected(changes: Set<string>) {
+  if (!changes.size || !tracked.size) return;
+  const tokens: string[] = [];
+  for (const [token, reads] of tracked) {
+    const prefixes = [...reads.prefixes];
+    if (
+      [...changes].some(
+        (key) => reads.keys.has(key) || prefixes.some((prefix) => key.startsWith(prefix)),
+      )
+    )
+      tracked.delete(token);
+    else tokens.push(token);
+  }
+  return tokens.length ? tokens : undefined;
+}
+
 async function run(message: WorkerMessage): Promise<void> {
   let transaction = false;
   try {
@@ -113,6 +138,22 @@ async function run(message: WorkerMessage): Promise<void> {
       if (!writable) {
         throw new Error("Queries cannot change data. Use a mutation.");
       }
+    };
+    const keys = new Set<string>();
+    const prefixes = new Set<string>();
+    let safe = true;
+    let optedIn = false;
+    const record = (name: string, prefix = false) => {
+      const valid = key(name);
+      if (
+        keys.size + prefixes.size >= 32 ||
+        /[\uD800-\uDFFF]/u.test(valid) ||
+        valid.includes("\0") ||
+        (prefix && valid.includes("\uD7FF"))
+      )
+        safe = false;
+      if (safe) (prefix ? prefixes : keys).add(valid);
+      return valid;
     };
     const ctx = {
       user,
@@ -133,9 +174,13 @@ async function run(message: WorkerMessage): Promise<void> {
         });
       },
       db: {
+        track: () => {
+          if (!writable) optedIn = true;
+        },
         get: (nameKey: string) => {
-          const row = statement(db, "SELECT value FROM kv WHERE key=?").get(key(nameKey)) as
-            { value: string } | undefined;
+          const row = statement(db, "SELECT value FROM kv WHERE key=?").get(
+            writable ? key(nameKey) : record(nameKey),
+          ) as { value: string } | undefined;
           return row ? JSON.parse(row.value) : null;
         },
         set: (nameKey: string, value: unknown) => {
@@ -147,17 +192,18 @@ async function run(message: WorkerMessage): Promise<void> {
           statement(
             db,
             "INSERT INTO kv VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-          ).run(key(nameKey), encoded);
+          ).run(record(nameKey), encoded);
           return value;
         },
         delete: (nameKey: string) => {
           permit();
-          const result = statement(db, "DELETE FROM kv WHERE key=?").run(key(nameKey));
+          const result = statement(db, "DELETE FROM kv WHERE key=?").run(record(nameKey));
           return Number(result.changes) > 0;
         },
-        page: (prefix = "", options?: PageOptions) => readPage(db, key(prefix), options),
+        page: (prefix = "", options?: PageOptions) =>
+          readPage(db, writable ? key(prefix) : record(prefix, true), options),
         list: (prefix = "") => {
-          const validPrefix = key(prefix);
+          const validPrefix = writable ? key(prefix) : record(prefix, true);
           const query = listQuery(validPrefix);
           const rows = statement(db, query.sql).all(...query.params) as Array<{
             key: string;
@@ -199,8 +245,13 @@ async function run(message: WorkerMessage): Promise<void> {
       transaction = false;
       parentPort?.postMessage({
         data: true,
+        unaffected: safe ? unaffected(keys) : undefined,
         ...(emitted.length ? { emitted, depth: event ? event.depth + 1 : 0 } : {}),
       });
+    }
+    if (message.queryToken && optedIn && safe && (keys.size || prefixes.size)) {
+      if (tracked.size >= 64) tracked.delete(tracked.keys().next().value!);
+      tracked.set(message.queryToken, { keys, prefixes });
     }
     reply(id, encoded);
   } catch (error) {

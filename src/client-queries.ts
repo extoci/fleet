@@ -3,6 +3,7 @@ import { mutationKey } from "./mutation-key.ts";
 const VERSION_HEADER = "X-Fleet-Data-Version";
 
 export interface Reply<T> {
+  token?: string;
   value: T;
   text: string;
   /** Data version this reply is known to include, or undefined from an older gateway. */
@@ -47,7 +48,12 @@ export async function send<T>(
   if (!response.ok) throw new Error(result.error || "The app request failed.");
   const header = response.headers.get(VERSION_HEADER);
   const version = header && /^\d+$/.test(header) ? Number(header) : undefined;
-  return { value: result.value as T, text, version };
+  return {
+    value: result.value as T,
+    text,
+    version,
+    token: response.headers.get("X-Fleet-Query") ?? undefined,
+  };
 }
 
 // A request this old may be stuck on a dead connection, so stop waiting for it.
@@ -66,6 +72,8 @@ interface Flight {
 
 /** One name and input, shared by every component that shows it. */
 export interface Query {
+  token?: string;
+  readVersion?: number;
   name: string;
   body: string;
   listeners: Set<(query: Query) => void>;
@@ -138,6 +146,8 @@ function start(query: Query): void {
     if (request > query.settled) {
       query.settled = request;
       query.losses = flight.losses;
+      query.token = reply?.token;
+      query.readVersion = version;
       query.have = version === undefined || covered < 0 ? undefined : covered;
       if (reply) query.text = reply.text;
       query.error = error;
@@ -213,13 +223,20 @@ function catchUp(query: Query, version: number): void {
 
 let lastPushed = 0;
 
-function onPush(type: string | undefined, version: number | undefined): void {
+function onPush(type: string | undefined, version: number | undefined, unaffected?: unknown): void {
   if (version === undefined) {
     if (type !== "data") return;
     forgetIdle();
     for (const query of queries.values()) refresh(query);
     return;
   }
+  const skip =
+    type === "data" &&
+    version === lastPushed + 1 &&
+    Array.isArray(unaffected) &&
+    unaffected.length <= 64
+      ? new Set(unaffected)
+      : undefined;
   const restarted = version < lastPushed;
   lastPushed = version;
   if (restarted) {
@@ -234,6 +251,19 @@ function onPush(type: string | undefined, version: number | undefined): void {
     return;
   }
   known = Math.max(known, version);
+  if (skip) {
+    for (const query of queries.values()) {
+      if (
+        query.token &&
+        skip.has(query.token) &&
+        !query.flight &&
+        !query.error &&
+        query.losses === losses &&
+        query.have === version - 1
+      )
+        query.have = version;
+    }
+  }
   trimIdle();
   for (const query of queries.values()) {
     // The first event on a stream reports its version even when nothing changed.
@@ -349,8 +379,12 @@ export function wireEvents(): void {
   source.addEventListener("message", (event) => {
     lastHeard = Date.now();
     try {
-      const state = JSON.parse(event.data) as { type?: string; dataVersion?: number };
-      onPush(state.type, state.dataVersion);
+      const state = JSON.parse(event.data) as {
+        type?: string;
+        dataVersion?: number;
+        unaffected?: unknown;
+      };
+      onPush(state.type, state.dataVersion, state.unaffected);
     } catch {
       // Keepalive comments and malformed intermediary frames carry no data.
     }
@@ -416,7 +450,8 @@ export function invalidateQueries(
   for (const query of queries.values()) {
     if (names && !names.includes(query.name)) continue;
     // The pushed event for this change may have refreshed the query already.
-    if (version === undefined) refresh(query);
+    if (version === undefined || (names && !query.flight && (query.readVersion ?? -1) < version))
+      refresh(query);
     else catchUp(query, version);
   }
 }

@@ -713,3 +713,56 @@ test("browser connections outlast a pause and close when too many are open", asy
   assert.match(await get(second), /^connection: close\r$/im);
   await ended;
 });
+
+test("local push hints match fresh reads for exact keys, missing keys and prefix pages", async () => {
+  const { daemon, ca, project } = await fixture({ idleMs: 60000, pollMs: 60000 });
+  const app = daemon.runtime.find("notes")!;
+  write(
+    path.join(project, "server", "index.ts"),
+    `export default {
+   queries:{ read(ctx,input){
+     if(input!=="unknown") ctx.db.track();
+     if(input==="page") return ctx.db.page("note:");
+     if(input==="list") return ctx.db.list("note:");
+     return ctx.db.get(input);
+   }},
+   mutations:{ change(ctx,input){if(input.remove)ctx.db.delete(input.key);else ctx.db.set(input.key,1)} }
+ }`,
+  );
+  app.dirty = true;
+  await daemon.runtime.settleBuild(app);
+  const auth = await signin(daemon, ca);
+  const stream = await streamEvents(daemon, ca, "notes.fleet", auth);
+  const read = async (input: string) => {
+    const response = await request(daemon, ca, "notes.fleet", "/__fleet/api/queries/read", {
+      ...auth,
+      method: "POST",
+      data: JSON.stringify(input),
+    });
+    assert.equal(response.status, 200, response.text);
+    return { token: response.headers["x-fleet-query"], text: response.text };
+  };
+  try {
+    const inputs = ["note:a", "note:b", "page", "list", "unknown"];
+    for (const change of [{ key: "note:a" }, { key: "note:a", remove: true }, { key: "other" }]) {
+      const before = await Promise.all(inputs.map(read));
+      await daemon.runtime.call(app, "mutations", "change", change);
+      const event = () =>
+        stream.events.find((e) => e.type === "data" && e.dataVersion === app.dataVersion);
+      await until(event);
+      const hints = event()!.unaffected as string[];
+      assert.ok(!JSON.stringify(hints).includes("note:"));
+      const after = await Promise.all(inputs.map(read));
+      for (const [i, row] of before.entries()) {
+        assert.ok(typeof row.token === "string");
+        assert.equal(
+          hints.includes(row.token),
+          inputs[i] !== "unknown" && row.text === after[i].text,
+          inputs[i],
+        );
+      }
+    }
+  } finally {
+    stream.close();
+  }
+});
