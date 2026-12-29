@@ -7,6 +7,8 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tls, { type TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
+import pkg from "../package.json" with { type: "json" };
+import { checkBuild } from "./doctor.ts";
 import type { OperationKind } from "./app-definition.ts";
 import { authority, leaf, limitedToFleet, mobileProfile } from "./certificates.ts";
 import { type DnsServer, startDNS } from "./dns.ts";
@@ -1563,6 +1565,19 @@ export async function start(home: string, options: StartOptions = {}) {
         });
         return;
       }
+      if (method === "doctor") {
+        const app = appFor(String(args.app || ""));
+        if (!app) {
+          json(response, 404, { error: "Unknown app." });
+          return;
+        }
+        json(
+          response,
+          200,
+          isPeerApp(app) ? await peers.call(app, "doctor") : await checkBuild(runtime, app),
+        );
+        return;
+      }
       if (method === "inspect") {
         const app = appFor(String(args.app || ""));
         if (!app) {
@@ -1736,6 +1751,7 @@ export async function start(home: string, options: StartOptions = {}) {
       "127.0.0.1",
     );
     const running = {
+      version: pkg.version,
       pid: process.pid,
       httpsPort,
       adminPort,
@@ -1815,6 +1831,10 @@ export async function start(home: string, options: StartOptions = {}) {
                   ),
                   app.dataVersion,
                 );
+                return;
+              }
+              if (method === "doctor") {
+                json(response, 200, await checkBuild(runtime, app));
                 return;
               }
               if (method === "warm") {

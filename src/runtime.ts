@@ -209,6 +209,7 @@ function formatBuildError(error: unknown): string {
 }
 
 interface BuildMeta {
+  doctorQuery?: string;
   revision: string;
   jobs: JobSpec[];
   operations: OperationMap;
@@ -393,6 +394,7 @@ export class Runtime {
           dataVersionReserved: reserved,
           dirty: true,
           revision: last?.revision,
+          doctorQuery: last?.doctorQuery,
           buildDir: last ? path.join(this.home, "builds", app.id, last.revision) : null,
           jobs: last?.jobs || [],
           operations: last?.operations,
@@ -661,6 +663,7 @@ export class Runtime {
         app.auditStamp = inputStamp(app.auditFiles);
         const next: BuildMeta = {
           revision: stamp,
+          doctorQuery: current.doctorQuery,
           jobs: current.jobs || [],
           operations,
           head: headMetadata(current),
@@ -700,6 +703,7 @@ export class Runtime {
           );
           if (last) {
             app.revision = last.revision;
+            app.doctorQuery = last.doctorQuery;
             app.buildDir = path.join(this.home, "builds", app.id, last.revision);
             app.jobs = last.jobs;
             app.operations = last.operations;

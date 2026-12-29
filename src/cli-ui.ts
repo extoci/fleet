@@ -81,6 +81,10 @@ export interface GateSessionItem {
 
 export interface DoctorCheck {
   check: string;
+  detail?: string;
+  revision?: string;
+  cliVersion?: string;
+  daemonVersion?: string | null;
   ok: boolean | null;
   skipped?: boolean;
   reason?: string;
@@ -342,7 +346,7 @@ const HELP_GROUPS: HelpGroup[] = [
     title: "System",
     items: [
       ["fleet update", "Install the latest Fleet release"],
-      ["fleet doctor", "Check DNS, HTTPS, Tailscale, and the daemon"],
+      ["fleet doctor [APP]", "Check Fleet and optionally an app"],
       ["fleet daemon", "Run the Fleet daemon in the foreground"],
       ["fleet uninstall", "Stop Fleet and remove computer trust"],
     ],
@@ -518,6 +522,7 @@ export function formatInspect(app: AppListItem, opts: UiOptions = {}): string {
 function summarizeDoctorCheck(item: DoctorCheck, s: ReturnType<typeof makeStyle>): string {
   if (item.skipped) return s.dim(item.reason || "skipped");
   if (item.ok === false) return s.err(item.error || "failed");
+  if (item.detail) return s.text(item.detail);
   if (item.check === "tailscale") {
     const addrs = (item.addresses ?? [])
       .map((a) => (typeof a === "string" ? a : a.address))
