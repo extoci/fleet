@@ -24,6 +24,19 @@ ctx.db.set('settings', { ...settings, theme: 'dark' });
 
 Mutations and jobs run inside implicit SQLite transactions: if your handler throws, all `ctx.db` changes from that call roll back automatically. Keep in-memory module state disposable because workers unload after 30 seconds of inactivity.
 
+### Read a collection in pages
+
+Use `ctx.db.page` for collections with one key per record. The first call starts at the prefix. Each later call starts after the last key on the previous page.
+
+```ts
+// Inside a query. Pass the cursor from the previous result, if any.
+return ctx.db.page('entry:', { limit: 50, cursor: input?.cursor });
+```
+
+The result contains `items` in SQLite key order and a `cursor`. Stop when `cursor === null`. An empty string is a valid key. Keep the same prefix on each call. If records change between calls, new keys before the cursor will not appear.
+
+The limit defaults to 50 and accepts integers from 1 to 1,000. Pages can end early to stay within 2,000,000 UTF-8 bytes. If a single entry cannot fit, the query fails. Store smaller records or read that key with `ctx.db.get`.
+
 ## Scheduled jobs
 
 To run work in the background, add a `jobs` entry to `fleet.json` (keeping the existing `version`, `id`, and `name` fields):

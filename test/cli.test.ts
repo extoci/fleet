@@ -388,3 +388,73 @@ test("CLI UI omits ANSI escapes when color is disabled and renders truecolor wor
   assert.ok(formatPhoneSetup(phone, { color: false }).split("\n").includes(url));
   assert.ok(formatPhoneSetup(phone, { color: true }).includes(`\x1b]8;;${url}\x1b\\`));
 });
+
+test("app doctor checks the active build and only probes an opted-in query", async () => {
+  const { home, run } = await setupLocal();
+  const project = path.join(home, "notes");
+  await run("init", project);
+  const daemon = await start(home, { httpsPort: 0, dnsPort: 0, adminPort: 0, pollMs: 60000 });
+  try {
+    const app = daemon.runtime.find("notes")!;
+    app.watcher?.close();
+    app.watcher = null;
+    const inspect = async (fails = false) => {
+      const result = await run("doctor", "notes", "--json").catch((error) => {
+        if (!fails) throw error;
+        assert.equal(error.code, 1);
+        return error as { stdout: string };
+      });
+      const rows = JSON.parse(result.stdout) as Array<{
+        check: string;
+        ok: boolean | null;
+        revision?: string;
+      }>;
+      assert.equal(
+        rows.some((row) => row.ok === false),
+        fails,
+      );
+      return Object.fromEntries(rows.map((row) => [row.check, row]));
+    };
+    const first = await inspect();
+    assert.equal(first.revision.revision, app.revision);
+    assert.equal(first.tls.ok, true);
+    assert.equal(first.probe.ok, null);
+    assert.equal(app.worker, null);
+    const config = path.join(project, "fleet.json");
+    const manifest = JSON.parse(fs.readFileSync(config, "utf8"));
+    fs.writeFileSync(config, JSON.stringify({ ...manifest, doctorQuery: "ready" }));
+    const server = path.join(project, "server", "index.ts");
+    fs.writeFileSync(
+      server,
+      'export default {queries:{ ready(ctx,input){return input===null && ctx.db.get("x")===null} }}',
+    );
+    await daemon.runtime.build(app);
+    assert.equal((await inspect()).probe.ok, true);
+    assert.match((await run("doctor", "notes")).stdout, /notes\.fleet/);
+    fs.writeFileSync(
+      server,
+      'export default {queries:{ ready(ctx){ctx.db.set("x",1); return true} }}',
+    );
+    await daemon.runtime.build(app);
+    assert.equal((await inspect(true)).probe.ok, false);
+    fs.rmSync(path.join(app.buildDir!, "app.js"));
+    const info = path.join(home, "running.json");
+    fs.writeFileSync(
+      info,
+      JSON.stringify({ ...JSON.parse(fs.readFileSync(info, "utf8")), version: "0.0.0" }),
+    );
+    const broken = await inspect(true);
+    assert.equal(broken.version.ok, false);
+    assert.equal(broken.assets.ok, false);
+    const legacy = JSON.parse(fs.readFileSync(info, "utf8"));
+    delete legacy.version;
+    legacy.httpsPort = legacy.adminPort;
+    fs.writeFileSync(info, JSON.stringify(legacy));
+    const old = await inspect(true);
+    assert.equal(old.revision.revision, app.revision);
+    assert.equal(old.probe.ok, null);
+    assert.equal(old.tls.ok, false);
+  } finally {
+    await daemon.close();
+  }
+});

@@ -1160,6 +1160,56 @@ async function main(): Promise<void> {
         });
       }
     }
+    if (args.length > 1) throw new Error("Usage: fleet doctor [APP] [--json]");
+    if (args.length && daemon.ok) {
+      const running = read<RunningInfo | null>(path.join(home, "running.json"), null);
+      const version = running?.version;
+      checks.push({
+        check: "version",
+        ok: version === pkg.version,
+        cliVersion: pkg.version,
+        daemonVersion: version ?? null,
+        ...(version === pkg.version
+          ? { detail: version }
+          : {
+              error: `CLI ${pkg.version}, daemon ${version ?? "unknown"}. Update and restart Fleet.`,
+            }),
+      });
+      try {
+        const app = validateName(args[0]);
+        if (version) {
+          checks.push(...(await rpc<DoctorCheck[]>("doctor", { app })));
+        } else {
+          // Older daemons support inspect but cannot verify assets or run a declared probe.
+          const { revision } = await rpc<{ revision: string | null }>("inspect", { app });
+          checks.push(
+            revision
+              ? { check: "revision", ok: true, revision, detail: app + " " + revision.slice(0, 12) }
+              : { check: "revision", ok: false, error: "No active build." },
+          );
+          for (const check of ["assets", "probe"]) {
+            checks.push({ check, ok: null, skipped: true, reason: "Update the daemon first." });
+          }
+        }
+        if (configuration(home)?.mode === "node") {
+          checks.push({
+            check: "tls",
+            ok: null,
+            skipped: true,
+            reason: "Run on the gateway to check HTTPS.",
+          });
+        } else if (running) {
+          const { checkTls } = await import("./doctor.ts");
+          checks.push(await checkTls(home, app, running.httpsPort));
+        }
+      } catch (error) {
+        checks.push({
+          check: "app",
+          ok: false,
+          error: error instanceof Error ? error.message : "App check failed.",
+        });
+      }
+    }
     out(values.json ? checks : formatDoctor(checks));
     if (checks.some((c) => c.ok === false)) process.exitCode = 1;
     return;

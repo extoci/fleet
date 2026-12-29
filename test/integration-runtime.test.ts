@@ -442,6 +442,14 @@ test("one Gate and gateway serve apps from another computer with a pinned root a
   const [registered] = registeredPeers;
   const peerRevision = registered.apps.find((app) => app.name === "remote-notes")?.revision;
   assert.ok(peerRevision);
+  const diagnostics = await runCli<Array<{ check: string; ok: boolean | null; revision?: string }>>(
+    home,
+    "doctor",
+    "remote-notes",
+  );
+  assert.equal(diagnostics.find((row) => row.check === "revision")?.revision, peerRevision);
+  assert.equal(diagnostics.find((row) => row.check === "tls")?.ok, true);
+  assert.equal(diagnostics.find((row) => row.check === "assets")?.ok, true);
   await assert.rejects(
     peerRequest(
       {
@@ -751,3 +759,70 @@ test("daily snapshots verify restores, rotate owned files and survive a missing 
     copy.close();
   }
 }, 15000);
+
+test("ctx.db.page scans beyond the list cap and bounds UTF-8 output", async () => {
+  const { project, daemon } = await fixture({ idleMs: 60_000, pollMs: 60_000 });
+  const app = daemon.runtime.find("notes")!;
+  app.watcher?.close();
+  app.watcher = null;
+  write(
+    path.join(project, "server", "index.ts"),
+    `
+    export default {
+      mutations: {
+        seed({ db }, keys) {
+          for (const key of keys) db.set(key, key);
+          for (let i = 0; i < 10000; i++) db.set("row:" + String(i).padStart(5, "0"), i);
+          for (const key of ["big:a", "big:b"]) db.set(key, "é".repeat(550000));
+          db.set("huge", "é".repeat(1100000));
+        },
+      },
+      queries: {
+        page: ({ db }, { prefix, ...options }) => db.page(prefix, options),
+        list: ({ db }) => db.list("row:"),
+      },
+    };
+  `,
+  );
+  app.dirty = true;
+  await daemon.runtime.build(app);
+  assert.equal(app.buildError, null);
+  const keys = ["", "a", "a\0b", "aé", "a😀", "b", "\u{10ffff}", "\u{10ffff}z"];
+  await daemon.runtime.call(app, "mutations", "seed", keys);
+  const page = (prefix: string, limit?: number, cursor?: string | null) =>
+    daemon.runtime.call(app, "queries", "page", { prefix, limit, cursor }) as Promise<{
+      items: { key: string; value: unknown }[];
+      cursor: string | null;
+    }>;
+  assert.equal((await page("", 1)).cursor, "");
+  assert.equal((await page("", 1, "")).items[0].key, "a");
+  assert.deepEqual(
+    (await page("a")).items.map((x) => x.key),
+    keys.slice(1, 5),
+  );
+  assert.deepEqual(
+    (await page(keys[6])).items.map((x) => x.key),
+    keys.slice(6),
+  );
+  await assert.rejects(page("a", 1, "b"), /cursor/);
+  await assert.rejects(page("a", 0), /limit/);
+  const large = await page("big:");
+  assert.equal(large.cursor, "big:a");
+  assert.equal((await page("big:", 2, large.cursor)).cursor, null);
+  await assert.rejects(page("huge"), /single entry/);
+  const list = (await daemon.runtime.call(app, "queries", "list", null)) as unknown[];
+  assert.equal(list.length, 1000);
+  const first = await page("row:");
+  assert.deepEqual(first.items, list.slice(0, 50));
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(first)) < Buffer.byteLength(JSON.stringify(list)) / 10,
+  );
+  let cursor: string | null = null;
+  let index = 0;
+  do {
+    const next = await page("row:", 237, cursor);
+    for (const entry of next.items) assert.equal(entry.value, index++);
+    cursor = next.cursor;
+  } while (cursor !== null);
+  assert.equal(index, 10000);
+});
