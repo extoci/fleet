@@ -43,7 +43,9 @@ function App() {
   async function deleteNote(id: string) {
     setFailure('');
     try {
-      await remove({ id });
+      await remove<Note[]>({ id }, {
+        optimistic: { query: 'notes', update: current => current.filter(note => note.id !== id) },
+      });
     } catch (error) {
       setFailure(error instanceof Error ? error.message : 'Could not delete the note.');
     }

@@ -104,6 +104,18 @@ Client helpers give you fine-grained control when you need it:
 
 Uncaught browser errors and unhandled promise rejections are automatically reported back to Fleet and written to `fleet logs APP`, so your agent can spot frontend crashes without opening DevTools.
 
+## Optimistic edits
+
+To show an edit before the server replies, pass an update to the function returned by `useMutation`:
+
+```ts
+await remove<Note[]>({ id }, {
+  optimistic: { query: 'notes', update: notes => notes.filter(note => note.id !== id) },
+});
+```
+
+Include `input` alongside `query` to target a specific query input. Fleet applies edits in order to the latest loaded result. Use a pure, idempotent update such as setting a field or removing an ID. A pushed result may already include your write, so avoid increments or unconditional appends. A failed write removes its edit. Fleet checks the target again after settlement even with `invalidate: false`. Unmounted views discard previews.
+
 ## Retrying a mutation
 
 If the connection drops after a save, Fleet may have committed the change. To make a manual retry safe, generate one key per user action. Keep that key and the original input until you receive the result.
