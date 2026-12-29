@@ -4,7 +4,7 @@ import { link, lstat, mkdir, open, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
-import { parseEnv, promisify } from "node:util";
+import { isDeepStrictEqual, parseEnv, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import zlib from "node:zlib";
 import type { OperationKind, OperationMap } from "./app-definition.ts";
@@ -208,7 +208,13 @@ function formatBuildError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+interface PublishedBuild extends BuildMeta {
+  previous?: BuildMeta;
+  pinnedSource?: string;
+}
+
 interface BuildMeta {
+  digests?: Record<string, string>;
   revision: string;
   jobs: JobSpec[];
   operations: OperationMap;
@@ -372,7 +378,7 @@ export class Runtime {
     const registered = readShared<RegisteredApp[]>(path.join(this.home, "apps.json"), []);
     for (const app of registered) {
       if (!this.apps.has(app.id)) {
-        const last = readShared<BuildMeta | null>(
+        const last = readShared<PublishedBuild | null>(
           path.join(this.home, "builds", app.id, "current.json"),
           null,
         );
@@ -393,6 +399,7 @@ export class Runtime {
           dataVersionReserved: reserved,
           dirty: true,
           revision: last?.revision,
+          checked: last?.pinnedSource,
           buildDir: last ? path.join(this.home, "builds", app.id, last.revision) : null,
           jobs: last?.jobs || [],
           operations: last?.operations,
@@ -613,7 +620,12 @@ export class Runtime {
             bytes: Buffer.from(await output.arrayBuffer()),
           })),
         );
+        const digests: Record<string, string> = {};
+        const record = (name: string, bytes: Buffer) => {
+          digests[name] = createHash("sha256").update(bytes).digest("hex");
+        };
         for (const output of [...clientBuffers, ...serverBuffers]) {
+          record(output.name, output.bytes);
           write(path.join(dir, output.name), output.bytes);
         }
         // Compress browser assets once per build instead of on every request.
@@ -636,6 +648,8 @@ export class Runtime {
                 }),
                 gzip(output.bytes, { level: 9 }),
               ]);
+              record(output.name + ".br", br);
+              record(output.name + ".gz", gz);
               write(`${file}.br`, br);
               write(`${file}.gz`, gz);
             }),
@@ -659,7 +673,11 @@ export class Runtime {
         );
         app.auditFiles = [...new Set([...buildInputs, ...publicInputs])];
         app.auditStamp = inputStamp(app.auditFiles);
+        if (publicFiles.size) record("public.json", fs.readFileSync(path.join(dir, "public.json")));
+        const pointer = path.join(this.home, "builds", app.id, "current.json");
+        const active = readShared<PublishedBuild | null>(pointer, null);
         const next: BuildMeta = {
+          digests,
           revision: stamp,
           jobs: current.jobs || [],
           operations,
@@ -668,18 +686,13 @@ export class Runtime {
           hasClient,
           hasCss: clientBuffers.some((output) => output.name === "app.css"),
         };
-        write(path.join(this.home, "builds", app.id, "current.json"), next);
-        this.unload(app);
-        Object.assign(app, next, {
-          buildDir: dir,
-          buildError: null,
-          buildFailureStamp: undefined,
-          buildFailures: 0,
-          buildRetryAt: 0,
-        });
-        this.pruneBuilds(dir);
-        this.log(app.id, `Build ${stamp.slice(0, 8)} ready`);
-        for (const listener of this.revisionListeners) listener(app);
+        let previous = active?.previous;
+        if (active && active.revision !== stamp) {
+          const { previous: _older, pinnedSource: _pin, ...last } = active;
+          previous = last;
+        }
+        this.publish(app, dir, next, previous);
+        this.pruneBuilds(dir, previous?.revision);
         return true;
       } catch (error) {
         // Still copying, it would recreate the directory and leave a partial
@@ -694,7 +707,7 @@ export class Runtime {
         app.buildRetryAt = Date.now() + buildRetryDelay(app.buildFailures);
         this.log(app.id, `Build failed: ${app.buildError}`);
         if (!app.revision) {
-          const last = readShared<BuildMeta | null>(
+          const last = readShared<PublishedBuild | null>(
             path.join(this.home, "builds", app.id, "current.json"),
             null,
           );
@@ -721,9 +734,99 @@ export class Runtime {
     return app.building;
   }
 
+  private publish(
+    app: LocalAppState,
+    dir: string,
+    next: BuildMeta,
+    previous?: BuildMeta,
+    pinnedSource?: string,
+  ) {
+    write(path.join(path.dirname(dir), "current.json"), { ...next, previous, pinnedSource });
+    this.unload(app);
+    Object.assign(app, next, {
+      buildDir: dir,
+      buildError: null,
+      buildFailureStamp: undefined,
+      buildFailures: 0,
+      buildRetryAt: 0,
+      checked: pinnedSource ?? next.revision,
+    });
+    this.log(app.id, `Build ${next.revision.slice(0, 8)} ready`);
+    for (const listener of this.revisionListeners) listener(app);
+  }
+
+  async rollback(app: LocalAppState) {
+    if (app.building || app.rebuild) throw new Error("Wait for the build to finish.");
+    const root = path.join(this.home, "builds", app.id);
+    const pointer = path.join(root, "current.json");
+    const active = readShared<PublishedBuild | null>(pointer, null);
+    const target = active?.previous;
+    if (
+      !active ||
+      active.revision !== app.revision ||
+      !target?.digests ||
+      !/^[a-f0-9]{64}$/.test(target.revision) ||
+      target.revision === active.revision
+    ) {
+      throw new Error("No verified previous build is available.");
+    }
+    const source = signature(app.directory).stamp;
+    if (source !== app.checked)
+      throw new Error("The checkout changed. Wait for Fleet to build it.");
+    const dir = path.join(fs.realpathSync(root), target.revision);
+    const signal = AbortSignal.timeout(25000);
+    const check = async (name: string, digest: string) => {
+      const file = path.resolve(dir, name);
+      if (
+        !file.startsWith(dir + path.sep) ||
+        !(await lstat(file)).isFile() ||
+        (await fs.promises.realpath(file)) !== file
+      )
+        throw new Error("Invalid retained build file.");
+      const hash = createHash("sha256");
+      await pipeline(fs.createReadStream(file), hash, { signal });
+      if (hash.digest("hex") !== digest) throw new Error(`Damaged retained build file: ${name}`);
+    };
+    const required = ["server.mjs"];
+    if (target.hasClient) required.push("app.js");
+    if (target.hasCss) required.push("app.css");
+    if (target.hasPublic) required.push("public.json");
+    if (required.some((name) => !target.digests?.[name]))
+      throw new Error("Incomplete retained build.");
+    for (const [file, digest] of Object.entries(target.digests)) await check(file, digest);
+    if (target.hasPublic) {
+      const stamps = Object.entries(publicStamps(dir));
+      if (!stamps.length) throw new Error("Incomplete retained public files.");
+      for (const [file, stamp] of stamps) await check(path.join("public", file), stamp.digest);
+    }
+    const operations = await this.validate(path.join(dir, "server.mjs"));
+    if (
+      !isDeepStrictEqual(operations, target.operations) ||
+      target.jobs.some((job) => !operations.jobs.includes(job.name))
+    ) {
+      throw new Error("The retained app does not match its operation or job definitions.");
+    }
+    // Do not interrupt a write or publish over a concurrent build, edit or rollback.
+    if (
+      this.closed ||
+      this.apps.get(app.id) !== app ||
+      app.building ||
+      app.rebuild ||
+      app.warming ||
+      app.pending.size ||
+      app.revision !== active.revision ||
+      signature(app.directory).stamp !== source ||
+      !isDeepStrictEqual(readShared<PublishedBuild | null>(pointer, null), active)
+    ) {
+      throw new Error("App busy or changed during rollback. Try again.");
+    }
+    this.publish(app, dir, target, undefined, source);
+    return { previous: active.revision, revision: target.revision };
+  }
+
   // Delete old builds in the background: a large public directory takes long
   // enough to hold up requests to every app.
-  pruneBuilds(current: string): void {
+  pruneBuilds(current: string, previous?: string): void {
     const parent = path.dirname(current);
     const entries = fs.readdirSync(parent, { withFileTypes: true }).filter((e) => e.isDirectory());
     // Left by a daemon that stopped partway through deleting them.
@@ -731,7 +834,7 @@ export class Runtime {
     const older = entries
       .filter((e) => !e.name.startsWith(".") && e.name !== path.basename(current))
       .map((e) => ({ name: e.name, time: fs.statSync(path.join(parent, e.name)).mtimeMs }))
-      .sort((a, b) => b.time - a.time);
+      .sort((a, b) => Number(b.name === previous) - Number(a.name === previous) || b.time - a.time);
     for (const old of older.slice(2)) {
       // Move it aside first so a new build can use the same revision right away.
       const aside = `.old-${randomUUID()}`;

@@ -301,6 +301,7 @@ const HELP_GROUPS: HelpGroup[] = [
       ["fleet agent [--install]", "Print or install coding agent instructions"],
       ["fleet list [--json]", "List apps and runtime state"],
       ["fleet open [NAME]", "Open an app or alias through Gate"],
+      ["fleet rollback NAME", "Run the previous build until the next edit"],
       ["fleet inspect NAME [--wait]", "Inspect operations, jobs, events, and build state"],
       ["fleet logs NAME [-n LINES] [-f]", "Read or follow an app log"],
       ["fleet logs --daemon", "Read the Fleet daemon log"],
