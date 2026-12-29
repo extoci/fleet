@@ -11,7 +11,7 @@ Use fleet list --json, fleet inspect ${name} --wait, fleet logs ${name}, and fle
 
 The server exports queries, mutations, jobs, and events. See fleet.d.ts for FleetCtx, FleetDb, and FleetEvent. Store persistent JSON in ctx.db. The data is outside the checkout and survives rebuilds. Queries cannot write or emit events.
 
-ctx.db.get returns null for a missing key. ctx.db.delete returns true if it deleted a key. ctx.db.list(prefix) returns up to 1,000 items. Keys are limited to 512 characters; stored values and operation results are limited to 2 MB.
+ctx.db.get returns null for a missing key. ctx.db.delete returns true if it deleted a key. ctx.db.list(prefix) returns up to 1,000 items. For larger scans use ctx.db.page(prefix, { limit, cursor }). It returns { items, cursor } in key order. Pass the cursor back with the same prefix until it is null. The default limit is 50 (1 to 1,000). Keys are limited to 512 characters; stored values and operation results are limited to 2 MB.
 
 Fleet runs each mutation, job, or event handler in an implicit SQLite transaction. If the handler throws, Fleet rolls back all ctx.db writes and discards any ctx.emit calls from that run. Return a structured { ok: false, error } result to keep writes that record a failure.
 
