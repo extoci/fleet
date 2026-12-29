@@ -1,5 +1,5 @@
 import { render, type TargetedSubmitEvent } from 'preact';
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { useMutation, useQuery } from 'fleet/client';
 import './style.css';
 
@@ -18,6 +18,8 @@ function App() {
   const remove = useMutation<void, { id: string }>('deleteNote');
   const [text, setText] = useState('');
   const [failure, setFailure] = useState('');
+  // Keep the key if the response is lost and the owner submits the same draft again.
+  const pending = useRef<{ text: string; key: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
   async function submit(event: TargetedSubmitEvent<HTMLFormElement>) {
@@ -27,7 +29,9 @@ function App() {
     setSaving(true);
     setFailure('');
     try {
-      await add({ text });
+      if (pending.current?.text !== text) pending.current = { text, key: crypto.randomUUID() };
+      await add({ text }, { idempotencyKey: pending.current.key });
+      pending.current = null;
       setText('');
     } catch (error) {
       setFailure(error instanceof Error ? error.message : 'Could not save the note.');
@@ -39,7 +43,9 @@ function App() {
   async function deleteNote(id: string) {
     setFailure('');
     try {
-      await remove({ id });
+      await remove<Note[]>({ id }, {
+        optimistic: { query: 'notes', update: current => current.filter(note => note.id !== id) },
+      });
     } catch (error) {
       setFailure(error instanceof Error ? error.message : 'Could not delete the note.');
     }

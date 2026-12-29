@@ -70,6 +70,9 @@ const { values, positionals } = parseArgs({
     "https-port": { type: "string" },
     "dns-port": { type: "string" },
     output: { type: "string" },
+    keep: { type: "string" },
+    "copy-to": { type: "string" },
+    "idempotency-key": { type: "string" },
     stdout: { type: "boolean" },
     ssh: { type: "boolean" },
     host: { type: "string" },
@@ -815,6 +818,16 @@ async function main(): Promise<void> {
     out(formatNotice("info", `Opening ${args[0] || "Fleet"}…`));
     return;
   }
+  if (command === "rollback") {
+    if (args.length !== 1) throw new Error("Usage: fleet rollback APP");
+    const result = await rpc<{ previous: string; revision: string }>("rollback", { app: args[0] });
+    out(
+      values.json
+        ? result
+        : `${args[0]} now runs ${result.revision.slice(0, 8)} until the next edit. Data unchanged.`,
+    );
+    return;
+  }
   if (command === "inspect") {
     if (!args[0]) throw new Error("Usage: fleet inspect NAME [--wait]");
     const full = await rpc<AppListItem>("inspect", { app: args[0], wait: values.wait === true });
@@ -921,7 +934,8 @@ async function main(): Promise<void> {
   }
   if (command === "call") {
     out(
-      await rpc("call", {
+      await rpc(values["idempotency-key"] === undefined ? "call" : "keyedMutation", {
+        idempotencyKey: values["idempotency-key"],
         app: args[0],
         kind: args[1],
         name: args[2],
@@ -964,6 +978,39 @@ async function main(): Promise<void> {
     if (args.length) throw new Error("Usage: fleet events [--json]");
     const status = await rpc<EventsStatusItem>("events");
     out(values.json ? status : formatEvents(status));
+    return;
+  }
+  if (command === "backups") {
+    if (!args[0] || args.length > 2)
+      throw new Error("Usage: fleet backups APP [enable | disable | status]");
+    const { backups } = await import("./backups.ts");
+    const result = backups(home, args[0], args[1] ?? "status", values.keep, values["copy-to"]);
+    if (values.json) out(result);
+    else {
+      const describe = (entry: typeof result.local) => {
+        const age =
+          entry.ageSeconds === null
+            ? "No verified snapshot"
+            : `${Math.floor(entry.ageSeconds / 3600)}h old`;
+        return [
+          age,
+          entry.overdue ? "overdue" : "",
+          entry.error,
+          entry.file && shortenHome(entry.file),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      };
+      out(
+        [
+          result.enabled
+            ? `Daily backups enabled. Keep ${result.keep}.`
+            : "Daily backups disabled.",
+          "Local  " + describe(result.local),
+          ...(result.copy ? ["Copy   " + describe(result.copy)] : []),
+        ].join("\n"),
+      );
+    }
     return;
   }
   if (command === "backup") {
@@ -1122,6 +1169,56 @@ async function main(): Promise<void> {
           ok: false,
           error:
             "gate.fleet does not resolve. Check the Tailscale restricted nameserver for fleet.",
+        });
+      }
+    }
+    if (args.length > 1) throw new Error("Usage: fleet doctor [APP] [--json]");
+    if (args.length && daemon.ok) {
+      const running = read<RunningInfo | null>(path.join(home, "running.json"), null);
+      const version = running?.version;
+      checks.push({
+        check: "version",
+        ok: version === pkg.version,
+        cliVersion: pkg.version,
+        daemonVersion: version ?? null,
+        ...(version === pkg.version
+          ? { detail: version }
+          : {
+              error: `CLI ${pkg.version}, daemon ${version ?? "unknown"}. Update and restart Fleet.`,
+            }),
+      });
+      try {
+        const app = validateName(args[0]);
+        if (version) {
+          checks.push(...(await rpc<DoctorCheck[]>("doctor", { app })));
+        } else {
+          // Older daemons support inspect but cannot verify assets or run a declared probe.
+          const { revision } = await rpc<{ revision: string | null }>("inspect", { app });
+          checks.push(
+            revision
+              ? { check: "revision", ok: true, revision, detail: app + " " + revision.slice(0, 12) }
+              : { check: "revision", ok: false, error: "No active build." },
+          );
+          for (const check of ["assets", "probe"]) {
+            checks.push({ check, ok: null, skipped: true, reason: "Update the daemon first." });
+          }
+        }
+        if (configuration(home)?.mode === "node") {
+          checks.push({
+            check: "tls",
+            ok: null,
+            skipped: true,
+            reason: "Run on the gateway to check HTTPS.",
+          });
+        } else if (running) {
+          const { checkTls } = await import("./doctor.ts");
+          checks.push(await checkTls(home, app, running.httpsPort));
+        }
+      } catch (error) {
+        checks.push({
+          check: "app",
+          ok: false,
+          error: error instanceof Error ? error.message : "App check failed.",
         });
       }
     }

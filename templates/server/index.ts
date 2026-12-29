@@ -1,7 +1,9 @@
 // Fleet supplies identity, persistent data, and scheduling. Queries are read-only.
+// For large collections, store each item under its own key and use ctx.db.page(prefix, { cursor }).
 export default {
   queries: {
     notes(ctx) {
+      ctx.db.track?.();
       return ctx.db.get('notes') ?? [];
     },
   },

@@ -100,9 +100,37 @@ Client helpers give you fine-grained control when you need it:
 
 - `useQuery(name, input?, { pollMs? })` returns `{ data, error }` and refreshes immediately when Fleet pushes a data-change event, when the tab becomes visible, and when the event stream reconnects. It does not poll by default; pass a positive `pollMs` only when an app explicitly needs interval polling. A view that mounts again shows its last result while it refreshes, unless app data has changed. When `input` changes, `data` keeps the previous result until the new one loads.
 - `useMutation(name, { invalidate? })` refreshes all active queries by default. Pass `{ invalidate: ['notes'] }` to refresh specific queries or `{ invalidate: false }` to skip refreshing.
-- `call(kind, name, input?, { keepalive? })` invokes an operation directly without refetching queries — handy with `{ keepalive: true }` for small writes on page unload.
+- `call(kind, name, input?, { keepalive?, idempotencyKey? })` invokes an operation directly without refetching queries — handy with `{ keepalive: true }` for small writes on page unload.
 
 Uncaught browser errors and unhandled promise rejections are automatically reported back to Fleet and written to `fleet logs APP`, so your agent can spot frontend crashes without opening DevTools.
+
+## Optimistic edits
+
+To show an edit before the server replies, pass an update to the function returned by `useMutation`:
+
+```ts
+await remove<Note[]>({ id }, {
+  optimistic: { query: 'notes', update: notes => notes.filter(note => note.id !== id) },
+});
+```
+
+Include `input` alongside `query` to target a specific query input. Fleet applies edits in order to the latest loaded result. Use a pure, idempotent update such as setting a field or removing an ID. A pushed result may already include your write, so avoid increments or unconditional appends. A failed write removes its edit. Fleet checks the target again after settlement even with `invalidate: false`. Unmounted views discard previews.
+
+## Retrying a mutation
+
+If the connection drops after a save, Fleet may have committed the change. To make a manual retry safe, generate one key per user action. Keep that key and the original input until you receive the result.
+
+```ts
+const add = useMutation('addNote');
+const options = { idempotencyKey: crypto.randomUUID() };
+await add({ text: 'Milk' }, options);
+```
+
+For a direct call, pass the same options as the fourth argument to `call('mutations', 'addNote', input, options)`. Fleet never retries the write for you. Update the gateway and app computer before using keys. An older gateway or peer rejects a keyed request. Never retry it without the key.
+
+Fleet stores the result in the same SQLite transaction as the write. A matching retry returns that result without running the handler or emitting its events again. Reusing the key for another mutation or different JSON input, including a different property order, fails. Keys accept 1 to 128 ASCII letters, digits, periods, underscores, colons or hyphens.
+
+Each app keeps its latest 256 successful keyed writes. After eviction a key can run again. Keyed results over 64 KiB of JSON roll back the transaction. External effects such as requests to another service can survive a rollback. Use that service's own idempotency support for those effects.
 
 ## Fleet UI kit
 
@@ -169,6 +197,8 @@ Store API keys and tokens in `.env.fleet.server` and read them with `ctx.env` in
 ## Builds and worker lifecycle
 
 Fleet watches your checkout and bundles both the client and server with Bun whenever files change. A successful build reloads open browsers automatically (note that unsaved form input isn't preserved across reloads). A broken build leaves the previous working bundle online and writes the compiler error to `fleet logs APP`.
+
+When only known client files change and the server bundle and its inputs stay the same, Fleet can keep the worker running. An in-progress mutation can then finish while the browser reloads. Shared dependencies, server edits and changes to the server environment require a new worker. Fleet also replaces the worker if it cannot verify the dependencies.
 
 App workers wake on the first request and shut down after 30 seconds of inactivity while cached frontends stay ready. Put anything that needs to survive restarts in `ctx.db`, not module-level variables. See [data and jobs](/docs/data-and-jobs).
 

@@ -8,7 +8,7 @@ interface Request {
   name: string;
   signal?: AbortSignal;
   /** Answer with a value and, unless the gateway is older, a data version. */
-  reply: (value: unknown, version?: number) => Promise<void>;
+  reply: (value: unknown, version?: number, token?: string) => Promise<void>;
   fail: () => Promise<void>;
 }
 
@@ -58,9 +58,10 @@ beforeEach(async () => {
         requests.push({
           name: route.split("/").at(-1)!,
           signal: options?.signal ?? undefined,
-          reply: async (value, version) => {
+          reply: async (value, version, token) => {
             const headers: Record<string, string> =
               version === undefined ? {} : { "X-Fleet-Data-Version": String(version) };
+            if (token) headers["X-Fleet-Query"] = token;
             const response = Response.json({ value }, { headers });
             // Settle the body up front so replies only need microtasks.
             const text = await response.text();
@@ -471,4 +472,46 @@ test("idle queries share one character budget for inputs and replies", async () 
   }
   assert.equal(store.peek("search", inputs[0]), undefined);
   assert.equal(store.peek("search", inputs[1]), '{"value":1}');
+});
+
+test("only consecutive local pushes can spare reads and explicit refresh still wins", async () => {
+  for (let i = 0; i < 20; i++) watch("row" + i);
+  push("state", 1);
+  const tokens = Array.from({ length: 20 }, (_, i) => "token" + i);
+  await Promise.all(requests.map((req, i) => req.reply(i, 1, tokens[i])));
+  const commit = (dataVersion: number) =>
+    events.dispatchEvent(
+      new MessageEvent("message", {
+        data: JSON.stringify({ type: "data", dataVersion, unaffected: tokens.slice(1) }),
+      }),
+    );
+  commit(2);
+  assert.deepEqual(sent().slice(20), ["row0"]);
+  store.invalidateQueries(["row1"], 2);
+  assert.deepEqual(sent().slice(20), ["row0", "row1"]);
+  await requests[20].reply(99, 2, tokens[0]);
+  await requests[21].reply(1, 2, tokens[1]);
+  commit(4);
+  assert.equal(requests.length, 42);
+  await Promise.all(requests.slice(22).map((req, i) => req.reply(i, 4, tokens[i])));
+  push("data", 5);
+  assert.equal(requests.length, 62);
+});
+
+test("optimistic edits rebase on pushes and settle in reverse order", async () => {
+  const { seen } = watch("notes");
+  await requests[0].reply([1, 2], 1);
+  const remove = (id: number) =>
+    store.preview({ query: "notes", update: (rows: number[]) => rows.filter((n) => n !== id) })!;
+  const first = remove(1),
+    second = remove(2);
+  assert.equal(seen.at(-1), '{"value":[]}');
+  push("data", 2);
+  await requests[1].reply([1, 2, 3], 2);
+  assert.equal(seen.at(-1), '{"value":[3]}');
+  second(true);
+  first(false);
+  assert.equal(seen.at(-1), '{"value":[1,3]}');
+  await requests[2].reply([1, 3, 4], 3);
+  assert.equal(seen.at(-1), '{"value":[1,3,4]}');
 });

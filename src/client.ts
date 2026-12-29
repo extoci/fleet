@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useReducer, useRef } from "preact/hooks";
-import { invalidateQueries, peek, poll, send, subscribe, wireEvents } from "./client-queries.ts";
+import {
+  invalidateQueries,
+  peek,
+  poll,
+  preview,
+  send,
+  subscribe,
+  wireEvents,
+} from "./client-queries.ts";
 
 export async function call<T = unknown>(
   kind: "queries" | "mutations",
   name: string,
   input: unknown = null,
-  { keepalive }: { keepalive?: boolean } = {},
+  options: { keepalive?: boolean; idempotencyKey?: string } = {},
 ): Promise<T> {
-  return (await send<T>(kind, name, JSON.stringify(input), keepalive)).value;
+  return (await send<T>(kind, name, JSON.stringify(input), options)).value;
 }
 
 interface Shown<T> {
@@ -69,13 +77,34 @@ export function useQuery<T = unknown>(
 export function useMutation<T = unknown, Input = unknown>(
   name: string,
   { invalidate }: { invalidate?: string[] | false } = {},
-): (input?: Input) => Promise<T> {
+): <Data = unknown>(
+  input?: Input,
+  options?: {
+    idempotencyKey?: string;
+    optimistic?: { query: string; input?: unknown; update: (current: Data) => Data };
+  },
+) => Promise<T> {
   const names = JSON.stringify(invalidate);
   return useCallback(
-    async (input?: Input) => {
-      const { value, version } = await send<T>("mutations", name, JSON.stringify(input ?? null));
-      invalidateQueries(names === undefined ? undefined : JSON.parse(names), version);
-      return value;
+    async <Data = unknown>(
+      input?: Input,
+      options?: {
+        idempotencyKey?: string;
+        optimistic?: { query: string; input?: unknown; update: (current: Data) => Data };
+      },
+    ) => {
+      const finish = preview(options?.optimistic);
+      try {
+        const { value, version } = await send<T>("mutations", name, JSON.stringify(input ?? null), {
+          idempotencyKey: options?.idempotencyKey,
+        });
+        finish?.(true);
+        invalidateQueries(names === undefined ? undefined : JSON.parse(names), version);
+        return value;
+      } catch (error) {
+        finish?.(false);
+        throw error;
+      }
     },
     [name, names],
   );

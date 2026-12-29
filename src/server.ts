@@ -1,3 +1,4 @@
+import { keyConflict, mutationKey } from "./mutation-key.ts";
 import { randomBytes, randomUUID, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
@@ -7,6 +8,8 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tls, { type TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
+import pkg from "../package.json" with { type: "json" };
+import { checkBuild } from "./doctor.ts";
 import type { OperationKind } from "./app-definition.ts";
 import { authority, leaf, limitedToFleet, mobileProfile } from "./certificates.ts";
 import { type DnsServer, startDNS } from "./dns.ts";
@@ -1119,6 +1122,7 @@ export async function start(home: string, options: StartOptions = {}) {
               type,
               revision: revisionFor(),
               dataVersion: dataVersionFor(),
+              unaffected: type === "data" && !isPeerApp(app) ? app.unaffected : undefined,
             })}\n\n`,
           );
         };
@@ -1170,9 +1174,10 @@ export async function start(home: string, options: StartOptions = {}) {
         });
         return;
       }
-      const operation = /^\/__fleet\/api\/(queries|mutations)\/([a-zA-Z][\w-]{0,63})$/.exec(
-        url.pathname,
-      );
+      const operation =
+        /^\/__fleet\/api\/(queries|mutations|keyed-mutations)\/([a-zA-Z][\w-]{0,63})$/.exec(
+          url.pathname,
+        );
       if (operation) {
         if (request.method !== "POST") {
           json(response, 405, { error: "Use POST for app operations." });
@@ -1183,19 +1188,46 @@ export async function start(home: string, options: StartOptions = {}) {
           return;
         }
         const input: unknown = JSON.parse(await body(request));
-        const kind = operation[1] as OperationKind;
+        // Older gateways and peers reject unknown routes and methods. Never
+        // downgrade a keyed request to a plain mutation, even after a timeout.
+        const keyed = operation[1] === "keyed-mutations";
+        const kind = keyed ? "mutations" : (operation[1] as OperationKind);
+        const header = request.headers["idempotency-key"];
+        if (!keyed && header !== undefined) {
+          json(response, 400, { error: "Use the keyed-mutations route for idempotency keys." });
+          return;
+        }
+        let idempotencyKey: string | undefined;
+        if (keyed) {
+          try {
+            idempotencyKey = mutationKey(kind, header);
+          } catch (error) {
+            json(response, 400, { error: (error as Error).message });
+            return;
+          }
+        }
         // Everything up to this version is committed, so the reply includes it.
         let dataVersion: number | undefined = app.dataVersion;
         let encoded: string;
         if (isPeerApp(app)) {
-          const reply = (await peers.call(app, "call", { kind, name: operation[2], input })) as {
+          const reply = (await peers.call(app, keyed ? "keyedMutation" : "call", {
+            kind,
+            name: operation[2],
+            input,
+            idempotencyKey,
+          })) as {
             value: unknown;
             dataVersion?: number;
           };
           encoded = JSON.stringify(reply.value);
           if (kind === "mutations") dataVersion = reply.dataVersion;
         } else {
-          encoded = await runtime.callEncoded(app, kind, operation[2], input);
+          const queryToken = kind === "queries" ? randomUUID() : undefined;
+          encoded = await runtime.callEncoded(app, kind, operation[2], input, {
+            idempotencyKey,
+            queryToken,
+          });
+          if (queryToken) response.setHeader("X-Fleet-Query", queryToken);
           if (kind === "mutations") dataVersion = app.dataVersion;
         }
         // Lets the page tell whether it still has to refresh after a pushed change.
@@ -1400,7 +1432,7 @@ export async function start(home: string, options: StartOptions = {}) {
       else if (request.method === "GET" && request.headers.accept?.includes("text/html")) {
         send(response, 503, unavailablePage(originFor("gate")));
       } else {
-        json(response, 500, { error: message });
+        json(response, message === keyConflict ? 409 : 500, { error: message });
       }
     }
   }
@@ -1563,6 +1595,25 @@ export async function start(home: string, options: StartOptions = {}) {
         });
         return;
       }
+      if (method === "rollback") {
+        const app = runtime.find(String(args.app || ""));
+        if (!app) throw new Error("Run rollback on the computer that hosts the app.");
+        json(response, 200, await runtime.rollback(app));
+        return;
+      }
+      if (method === "doctor") {
+        const app = appFor(String(args.app || ""));
+        if (!app) {
+          json(response, 404, { error: "Unknown app." });
+          return;
+        }
+        json(
+          response,
+          200,
+          isPeerApp(app) ? await peers.call(app, "doctor") : await checkBuild(runtime, app),
+        );
+        return;
+      }
       if (method === "inspect") {
         const app = appFor(String(args.app || ""));
         if (!app) {
@@ -1619,13 +1670,15 @@ export async function start(home: string, options: StartOptions = {}) {
         json(response, 200, { ...status, subscriptions });
         return;
       }
-      if (method === "call") {
+      if (method === "call" || method === "keyedMutation") {
         const app = appFor(String(args.app || ""));
         if (!app) {
           json(response, 404, { error: "Unknown app." });
           return;
         }
         const kind = args.kind as OperationKind;
+        const idempotencyKey =
+          method === "keyedMutation" ? mutationKey(kind, args.idempotencyKey) : undefined;
         const name = String(args.name || "");
         const syntheticEvent =
           kind === "events"
@@ -1641,17 +1694,12 @@ export async function start(home: string, options: StartOptions = {}) {
           response,
           200,
           isPeerApp(app)
-            ? await peers.call(app, "call", args)
+            ? await peers.call(app, method, args)
             : {
-                value: await runtime.call(
-                  app,
-                  kind,
-                  name,
-                  args.input,
-                  { id: "owner" },
-                  undefined,
-                  syntheticEvent,
-                ),
+                value: await runtime.call(app, kind, name, args.input, {
+                  event: syntheticEvent,
+                  idempotencyKey,
+                }),
               },
         );
         return;
@@ -1736,6 +1784,7 @@ export async function start(home: string, options: StartOptions = {}) {
       "127.0.0.1",
     );
     const running = {
+      version: pkg.version,
       pid: process.pid,
       httpsPort,
       adminPort,
@@ -1804,7 +1853,7 @@ export async function start(home: string, options: StartOptions = {}) {
                 json(response, 404, { error: "Unknown app on this computer." });
                 return;
               }
-              if (method === "call") {
+              if (method === "call" || method === "keyedMutation") {
                 jsonValue(
                   response,
                   await runtime.callEncoded(
@@ -1812,9 +1861,19 @@ export async function start(home: string, options: StartOptions = {}) {
                     args.kind as OperationKind,
                     String(args.name || ""),
                     args.input,
+                    {
+                      idempotencyKey:
+                        method === "keyedMutation"
+                          ? mutationKey(String(args.kind), args.idempotencyKey)
+                          : undefined,
+                    },
                   ),
                   app.dataVersion,
                 );
+                return;
+              }
+              if (method === "doctor") {
+                json(response, 200, await checkBuild(runtime, app));
                 return;
               }
               if (method === "warm") {

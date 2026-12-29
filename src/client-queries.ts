@@ -1,6 +1,9 @@
+import { mutationKey } from "./mutation-key.ts";
+
 const VERSION_HEADER = "X-Fleet-Data-Version";
 
 export interface Reply<T> {
+  token?: string;
   value: T;
   text: string;
   /** Data version this reply is known to include, or undefined from an older gateway. */
@@ -11,12 +14,18 @@ export async function send<T>(
   kind: "queries" | "mutations",
   name: string,
   body: string,
-  keepalive?: boolean,
-  signal?: AbortSignal,
+  {
+    keepalive,
+    signal,
+    idempotencyKey,
+  }: { keepalive?: boolean; signal?: AbortSignal; idempotencyKey?: string } = {},
 ): Promise<Reply<T>> {
-  const response = await fetch(`/__fleet/api/${kind}/${encodeURIComponent(name)}`, {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idempotencyKey !== undefined) headers["Idempotency-Key"] = mutationKey(kind, idempotencyKey);
+  const route = idempotencyKey === undefined ? kind : "keyed-mutations";
+  const response = await fetch(`/__fleet/api/${route}/${encodeURIComponent(name)}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body,
     keepalive,
     signal,
@@ -39,7 +48,12 @@ export async function send<T>(
   if (!response.ok) throw new Error(result.error || "The app request failed.");
   const header = response.headers.get(VERSION_HEADER);
   const version = header && /^\d+$/.test(header) ? Number(header) : undefined;
-  return { value: result.value as T, text, version };
+  return {
+    value: result.value as T,
+    text,
+    version,
+    token: response.headers.get("X-Fleet-Query") ?? undefined,
+  };
 }
 
 // A request this old may be stuck on a dead connection, so stop waiting for it.
@@ -57,7 +71,16 @@ interface Flight {
 }
 
 /** One name and input, shared by every component that shows it. */
+interface Layer {
+  update: (value: unknown) => unknown;
+  confirmedAfter?: number;
+}
+
 export interface Query {
+  token?: string;
+  readVersion?: number;
+  layers?: Layer[];
+  base?: string;
   name: string;
   body: string;
   listeners: Set<(query: Query) => void>;
@@ -130,8 +153,15 @@ function start(query: Query): void {
     if (request > query.settled) {
       query.settled = request;
       query.losses = flight.losses;
+      query.token = reply?.token;
+      query.readVersion = version;
       query.have = version === undefined || covered < 0 ? undefined : covered;
-      if (reply) query.text = reply.text;
+      if (reply) query.base = reply.text;
+      if (query.layers)
+        query.layers = query.layers.filter(
+          (layer) => layer.confirmedAfter === undefined || request <= layer.confirmedAfter,
+        );
+      project(query);
       query.error = error;
       for (const listener of [...query.listeners]) listener(query);
     }
@@ -147,10 +177,53 @@ function start(query: Query): void {
       start(query);
     }
   };
-  send("queries", query.name, query.body, undefined, flight.abort.signal).then(
+  send("queries", query.name, query.body, { signal: flight.abort.signal }).then(
     (reply) => settle(reply, null),
     (error: unknown) => settle(null, error instanceof Error ? error : new Error(String(error))),
   );
+}
+
+// Keep the authoritative result separate so a push or failure can rebase
+// every remaining edit in submission order, even when replies arrive reversed.
+function project(query: Query) {
+  query.text = query.base;
+  if (!query.base || !query.layers?.length) return;
+  try {
+    let value = JSON.parse(query.base).value;
+    for (const layer of query.layers) value = layer.update(value);
+    if (value !== undefined) query.text = JSON.stringify({ value });
+  } catch {
+    // An incompatible result must never prevent a write or break refreshes.
+    query.text = query.base;
+  }
+}
+
+export function preview<Data>(edit?: {
+  query: string;
+  input?: unknown;
+  update: (current: Data) => Data;
+}) {
+  if (!edit) return;
+  const query = queries.get(`${edit.query}:${JSON.stringify(edit.input ?? null)}`);
+  if (!query?.listeners.size || !query.base) return;
+  const layer: Layer = { update: (value) => edit.update(value as Data) };
+  (query.layers ??= []).push(layer);
+  const notify = () => {
+    project(query);
+    for (const listener of [...query.listeners]) listener(query);
+  };
+  notify();
+  return (success: boolean) => {
+    if (!query.layers?.includes(layer)) return;
+    if (success) layer.confirmedAfter = query.requested;
+    else {
+      query.layers = query.layers.filter((item) => item !== layer);
+      notify();
+    }
+    // A lost response can also mean the write committed. Only a read started
+    // after settlement is guaranteed to include the outcome.
+    refresh(query);
+  };
 }
 
 /** Whether the result includes every change this page knows about. */
@@ -205,13 +278,20 @@ function catchUp(query: Query, version: number): void {
 
 let lastPushed = 0;
 
-function onPush(type: string | undefined, version: number | undefined): void {
+function onPush(type: string | undefined, version: number | undefined, unaffected?: unknown): void {
   if (version === undefined) {
     if (type !== "data") return;
     forgetIdle();
     for (const query of queries.values()) refresh(query);
     return;
   }
+  const skip =
+    type === "data" &&
+    version === lastPushed + 1 &&
+    Array.isArray(unaffected) &&
+    unaffected.length <= 64
+      ? new Set(unaffected)
+      : undefined;
   const restarted = version < lastPushed;
   lastPushed = version;
   if (restarted) {
@@ -226,6 +306,19 @@ function onPush(type: string | undefined, version: number | undefined): void {
     return;
   }
   known = Math.max(known, version);
+  if (skip) {
+    for (const query of queries.values()) {
+      if (
+        query.token &&
+        skip.has(query.token) &&
+        !query.flight &&
+        !query.error &&
+        query.losses === losses &&
+        query.have === version - 1
+      )
+        query.have = version;
+    }
+  }
   trimIdle();
   for (const query of queries.values()) {
     // The first event on a stream reports its version even when nothing changed.
@@ -341,8 +434,12 @@ export function wireEvents(): void {
   source.addEventListener("message", (event) => {
     lastHeard = Date.now();
     try {
-      const state = JSON.parse(event.data) as { type?: string; dataVersion?: number };
-      onPush(state.type, state.dataVersion);
+      const state = JSON.parse(event.data) as {
+        type?: string;
+        dataVersion?: number;
+        unaffected?: unknown;
+      };
+      onPush(state.type, state.dataVersion, state.unaffected);
     } catch {
       // Keepalive comments and malformed intermediary frames carry no data.
     }
@@ -381,6 +478,10 @@ export function subscribe(
   return () => {
     current.listeners.delete(listener);
     if (current.listeners.size || queries.get(key) !== current) return;
+    if (current.layers?.length) {
+      queries.delete(key);
+      return;
+    }
     // Move it to the end so the least recently shown result is dropped first.
     queries.delete(key);
     queries.set(key, current);
@@ -408,7 +509,8 @@ export function invalidateQueries(
   for (const query of queries.values()) {
     if (names && !names.includes(query.name)) continue;
     // The pushed event for this change may have refreshed the query already.
-    if (version === undefined) refresh(query);
+    if (version === undefined || (names && !query.flight && (query.readVersion ?? -1) < version))
+      refresh(query);
     else catchUp(query, version);
   }
 }

@@ -24,6 +24,25 @@ ctx.db.set('settings', { ...settings, theme: 'dark' });
 
 Mutations and jobs run inside implicit SQLite transactions: if your handler throws, all `ctx.db` changes from that call roll back automatically. Keep in-memory module state disposable because workers unload after 30 seconds of inactivity.
 
+### Read a collection in pages
+
+Use `ctx.db.page` for collections with one key per record. The first call starts at the prefix. Each later call starts after the last key on the previous page.
+
+```ts
+// Inside a query. Pass the cursor from the previous result, if any.
+return ctx.db.page('entry:', { limit: 50, cursor: input?.cursor });
+```
+
+The result contains `items` in SQLite key order and a `cursor`. Stop when `cursor === null`. An empty string is a valid key. Keep the same prefix on each call. If records change between calls, new keys before the cursor will not appear.
+
+The limit defaults to 50 and accepts integers from 1 to 1,000. Pages can end early to stay within 2,000,000 UTF-8 bytes. If a single entry cannot fit, the query fails. Store smaller records or read that key with `ctx.db.get`.
+
+### Skip unrelated refreshes
+
+Call `ctx.db.track()` in a query only when its result depends entirely on its input and Fleet database reads. Fleet records exact keys from `get`, including missing keys, and prefixes from `list` and `page`. Leave tracking off for time, network requests and mutable module state.
+
+A local update can skip a query when none of those reads changed. Keys stay inside the app worker. Fleet keeps up to 64 tracked results with up to 32 dependencies each. Unknown dependencies, missed versions, remote apps and reconnects use the normal refresh path. Explicit invalidation still works.
+
 ## Scheduled jobs
 
 To run work in the background, add a `jobs` entry to `fleet.json` (keeping the existing `version`, `id`, and `name` fields):
@@ -103,6 +122,19 @@ fleet backup notes --output notes.sqlite
 ```
 
 The destination file must not already exist, and the app must have written data at least once. Keep a copy off that machine alongside your source backups.
+
+Daily backups are off by default. On the checkout computer, run:
+
+```sh
+fleet backups notes enable --keep 7
+fleet backups notes status
+```
+
+The daemon checks for work each minute. It takes the first snapshot when data is available, then another every 24 hours. It restores each new file in a temporary Fleet home and checks the database before it replaces any older snapshot. The live database stays in place. Allow enough free space for the snapshot and the test restore.
+
+Fleet keeps the last seven verified snapshots under `~/.fleet/v2/backups/` by default. Set `--keep` from 1 to 365. To also save a copy elsewhere, run `fleet backups notes enable --keep 7 --copy-to /mnt/private`. Choose an existing private directory outside app checkouts. These files contain unencrypted app data. Each destination rotates separately. A failed copy leaves local backups running. Fleet retries failures after an hour.
+
+Use `fleet backups notes --json` to check file paths, age in seconds and errors. Each `enable` replaces the settings. Omit `--copy-to` to stop copying. Fleet leaves files at former destinations in place. Run `fleet backups notes disable` to stop the schedule and keep existing files. Rotation never includes manual backups.
 
 To restore a snapshot, stop the Fleet service using your OS service controls first (so nothing writes while restoring), then run:
 

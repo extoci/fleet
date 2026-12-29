@@ -39,15 +39,13 @@ browserTest(
     });
     write(
       client,
-      fs.readFileSync(client, "utf8").replace(
-        "import { useState } from 'preact/hooks';",
-        `import { useState } from 'react';
+      `import { useState as reactUseState } from 'react';
 import { useState as preactUseState } from 'preact/hooks';
 import { render as reactRender } from 'react-dom';
 import { render as compatRender } from 'preact/compat';
-if (useState !== preactUseState || reactRender !== compatRender)
-  throw new Error('Multiple Preact copies');`,
-      ),
+if (reactUseState !== preactUseState || reactRender !== compatRender)
+  throw new Error('Multiple Preact copies');
+${fs.readFileSync(client, "utf8")}`,
     );
     write(path.join(home, "config.json"), {
       version: 2,
@@ -125,9 +123,44 @@ if (useState !== preactUseState || reactRender !== compatRender)
         ["Geist", "Geist Pixel Square"].every((font) => loadedFonts.includes(font))
       );
     });
+    // Lose the response after SQLite commits. Only a second click should retry it.
+    await page.evaluate(() => {
+      const original = window.fetch;
+      (window as unknown as { fetch: unknown }).fetch = async (
+        ...args: Parameters<typeof fetch>
+      ) => {
+        if (!String(args[0]).endsWith("/keyed-mutations/addNote")) return original(...args);
+        window.fetch = original;
+        const response = await original(...args);
+        if (!response.ok) return response;
+        await response.text();
+        throw new Error("Lost response");
+      };
+    });
     await page.getByLabel("New note").fill("My phone can use this app.");
     await page.getByRole("button", { name: "Save note" }).click();
+    await page.getByText("Lost response").waitFor();
+    const retry = page.waitForResponse((response) =>
+      response.url().endsWith("/keyed-mutations/addNote"),
+    );
+    await page.getByRole("button", { name: "Save note" }).click();
+    const replayed = await retry;
+    assert.equal(replayed.status(), 200);
+    assert.equal((await replayed.json()).value.text, "My phone can use this app.");
     await page.getByText("My phone can use this app.", { exact: true }).waitFor();
+    // Hold the write until the preview is visible, then reject it.
+    const deletion = "**/__fleet/api/mutations/deleteNote";
+    const held = new Promise<import("playwright-core").Route>((resolve) => {
+      void page.route(deletion, (route) => resolve(route));
+    });
+    const note = page.locator(".notes li");
+    await page.locator(".delete").click();
+    const route = await held;
+    await note.waitFor({ state: "detached" });
+    await route.fulfill({ status: 409, json: { error: "Delete refused" } });
+    await page.getByText("Delete refused").waitFor();
+    await note.waitFor();
+    await page.unroute(deletion);
     assert.equal(await page.evaluate(() => window.isSecureContext && Boolean(crypto.subtle)), true);
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
@@ -576,6 +609,12 @@ if (useState !== preactUseState || reactRender !== compatRender)
           win.__fleet.events.dispatchEvent(new Event("open"));
         }
       }, dispatch);
+      // A reconnect can queue the refresh behind the previous response body.
+      await page.waitForFunction(
+        () => (window as unknown as { requests: unknown[] }).requests.length >= 4,
+        undefined,
+        { timeout: 2000 },
+      );
       assert.deepEqual(await requestNames(), activeQueries);
     };
     await page.waitForFunction(

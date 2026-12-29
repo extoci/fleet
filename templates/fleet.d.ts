@@ -1,9 +1,15 @@
 // fleet check resolves fleet/ui and its types from the installed Fleet package.
 interface FleetDb {
+  /** Opt in only when the query depends solely on its input and Fleet DB reads. */
+  track(): void;
   get<T = unknown>(key: string): T | null;
   set<T>(key: string, value: T): T;
   delete(key: string): boolean;
   list<T = unknown>(prefix?: string): Array<{ key: string; value: T }>;
+  page<T = unknown>(prefix?: string, options?: { limit?: number; cursor?: string | null }): {
+    items: Array<{ key: string; value: T }>;
+    cursor: string | null;
+  };
 }
 
 interface FleetEvent {
@@ -36,7 +42,7 @@ declare module "fleet/client" {
     kind: "queries" | "mutations",
     name: string,
     input?: unknown,
-    options?: { keepalive?: boolean },
+    options?: { keepalive?: boolean; idempotencyKey?: string },
   ): Promise<T>;
 
   /**
@@ -53,5 +59,5 @@ declare module "fleet/client" {
   export function useMutation<T = unknown, Input = unknown>(
     name: string,
     options?: { invalidate?: string[] | false },
-  ): (input?: Input) => Promise<T>;
+  ): <Data = unknown>(input?: Input, options?: { idempotencyKey?: string; optimistic?: {query:string; input?:unknown; update:(current:Data)=>Data} }) => Promise<T>;
 }

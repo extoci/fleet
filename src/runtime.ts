@@ -4,10 +4,12 @@ import { link, lstat, mkdir, open, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
-import { parseEnv, promisify } from "node:util";
+import { isDeepStrictEqual, parseEnv, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import zlib from "node:zlib";
 import type { OperationKind, OperationMap } from "./app-definition.ts";
+import { BackupScheduler } from "./backups.ts";
+import { mutationKey } from "./mutation-key.ts";
 import { fleetClientPlugin } from "./client-plugin.ts";
 import {
   type EmittedEvent,
@@ -37,6 +39,7 @@ import {
 } from "./state.ts";
 
 interface SignatureResult {
+  sources: Map<string, string>;
   stamp: string;
   publicRoot: string;
   publicFiles: Map<string, string>;
@@ -45,6 +48,7 @@ interface SignatureResult {
 
 function signature(directory: string): SignatureResult {
   const files: string[] = [];
+  const sources = new Map<string, string>();
   const publicFiles = new Map<string, string>();
   const publicRoot = path.join(directory, "public");
   const publicInputs = [publicRoot];
@@ -64,11 +68,13 @@ function signature(directory: string): SignatureResult {
       } else if (item.isFile()) {
         const stat = fs.lstatSync(file);
         if (!stat.isFile()) continue;
+        const identity = `${stat.ino}:${stat.mtimeMs}:${stat.size}:${stat.ctimeMs}`;
+        sources.set(file, identity);
         const changed = isPublic ? `:${stat.ctimeMs}` : "";
         files.push(`${file}:${stat.mtimeMs}:${stat.size}${changed}`);
         if (isPublic) {
           publicInputs.push(file);
-          publicFiles.set(file, `${stat.ino}:${stat.mtimeMs}:${stat.size}:${stat.ctimeMs}`);
+          publicFiles.set(file, identity);
         }
       }
       if (files.length > 10000) {
@@ -80,9 +86,59 @@ function signature(directory: string): SignatureResult {
   }
 
   walk(directory);
-  files.push(inputStamp([path.join(directory, ".env.fleet.server")]));
+  const env = path.join(directory, ".env.fleet.server");
+  const envStamp = inputStamp([env]);
+  files.push(envStamp);
+  sources.set(env, envStamp);
   const stamp = createHash("sha256").update(files.sort().join("\n")).digest("hex");
-  return { stamp, publicRoot, publicFiles, publicInputs };
+  return { stamp, publicRoot, publicFiles, publicInputs, sources };
+}
+
+// A worker can outlive its build directory only for a self-contained server.
+// Compare both successful builds. Only the contents of known client-only inputs
+// may differ. Changes to the input set, shared files or other paths invalidate it.
+function workerFingerprint(
+  directory: string,
+  sources: Map<string, string>,
+  client: Bun.BuildMetafile | undefined,
+  server: Bun.BuildMetafile | undefined,
+  outputs: Array<{ name: string; bytes: Buffer }>,
+  operations: OperationMap,
+): string | undefined {
+  if (!client || !server || outputs.length !== 1 || outputs[0].name !== "server.mjs") return;
+  const serverFiles = new Set(Object.keys(server.inputs).map((file) => path.resolve(file)));
+  if (
+    !serverFiles.has(path.join(directory, "server", "index.ts")) ||
+    [...serverFiles].some((file) => !sources.has(file)) ||
+    Object.values(server.inputs).some((input) => input.imports.some((item) => item.external)) ||
+    Object.values(server.outputs).some((output) => output.imports.length)
+  )
+    return;
+  const bundle = outputs[0].bytes;
+  // Computed imports and relative file access can escape the static graph.
+  if (/\b(?:import\s*[.(]|require\s*\(|__dirname|__filename|Bun\s*\.)/.test(bundle.toString()))
+    return;
+  const clientFiles = new Set(Object.keys(client.inputs).map((file) => path.resolve(file)));
+  const root = path.join(directory, "client") + path.sep;
+  const hash = createHash("sha256").update(bundle).update(JSON.stringify(operations));
+  hash.update(JSON.stringify([...serverFiles].sort()));
+  for (const [file, stamp] of sources) {
+    const clientOnly = file.startsWith(root) && clientFiles.has(file) && !serverFiles.has(file);
+    hash.update(JSON.stringify([file, clientOnly ? null : stamp]));
+  }
+  return hash.digest("hex");
+}
+
+// A cold wake reads the environment separately from the build. Check the
+// actual worker input too, including replacements with the same size and mtime.
+function sameWorkerEnv(app: LocalAppState): boolean {
+  const file = path.join(app.directory, ".env.fleet.server");
+  try {
+    const env = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    return createHash("sha256").update(env).digest("hex") === app.workerEnv;
+  } catch {
+    return false;
+  }
 }
 
 type PublicStamp = { source: string; digest: string };
@@ -148,7 +204,9 @@ async function snapshotPublic(
   previous: string | null,
 ): Promise<void> {
   const target = path.join(dir, "public");
-  if (!files.size || fs.existsSync(target)) return;
+  const manifest = path.join(dir, "public.json");
+  const existing = fs.existsSync(target);
+  if (!files.size || (existing && fs.existsSync(manifest))) return;
   const last = previous ? publicStamps(previous) : {};
   const staging = fs.mkdtempSync(path.join(dir, ".public-"));
   const stamps: PublicStamps = {};
@@ -178,8 +236,18 @@ async function snapshotPublic(
     const results = await Promise.allSettled(Array.from({ length: 16 }, work));
     const failure = results.find((result) => result.status === "rejected");
     if (failure) throw failure.reason;
-    write(path.join(dir, "public.json"), stamps);
-    fs.renameSync(staging, target);
+    // Older builds can have a public directory without a manifest. Keep it
+    // available until the replacement is complete, then publish the manifest last.
+    const legacy = staging + "-old";
+    if (existing) fs.renameSync(target, legacy);
+    try {
+      fs.renameSync(staging, target);
+    } catch (error) {
+      if (existing) fs.renameSync(legacy, target);
+      throw error;
+    }
+    if (existing) fs.rmSync(legacy, { recursive: true, force: true });
+    write(manifest, stamps);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
@@ -208,7 +276,14 @@ function formatBuildError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+interface PublishedBuild extends BuildMeta {
+  previous?: BuildMeta;
+  pinnedSource?: string;
+}
+
 interface BuildMeta {
+  digests?: Record<string, string>;
+  doctorQuery?: string;
   revision: string;
   jobs: JobSpec[];
   operations: OperationMap;
@@ -232,6 +307,9 @@ export interface LocalAppState extends RegisteredApp {
   building: Promise<boolean> | null;
   warming: Promise<Worker> | null;
   generation: number;
+  unaffected?: string[];
+  workerEnv?: string;
+  workerBuild?: { revision: string; fingerprint: string };
   dataVersion: number;
   // Highest version on disk. Versions up to it need no further write.
   dataVersionReserved: number;
@@ -320,6 +398,7 @@ export interface EventStatusView {
 }
 
 export class Runtime {
+  readonly backups = new BackupScheduler();
   home: string;
   idleMs: number;
   apps: Map<string, LocalAppState>;
@@ -372,7 +451,7 @@ export class Runtime {
     const registered = readShared<RegisteredApp[]>(path.join(this.home, "apps.json"), []);
     for (const app of registered) {
       if (!this.apps.has(app.id)) {
-        const last = readShared<BuildMeta | null>(
+        const last = readShared<PublishedBuild | null>(
           path.join(this.home, "builds", app.id, "current.json"),
           null,
         );
@@ -393,6 +472,8 @@ export class Runtime {
           dataVersionReserved: reserved,
           dirty: true,
           revision: last?.revision,
+          checked: last?.pinnedSource,
+          doctorQuery: last?.doctorQuery,
           buildDir: last ? path.join(this.home, "builds", app.id, last.revision) : null,
           jobs: last?.jobs || [],
           operations: last?.operations,
@@ -488,7 +569,8 @@ export class Runtime {
     };
   }
 
-  dataChanged(app: LocalAppState): void {
+  dataChanged(app: LocalAppState, unaffected?: string[]): void {
+    app.unaffected = unaffected;
     app.dataVersion++;
     // This runs before the caller gets its reply, so do not write a file for
     // every commit. Reserve a block of versions and start after it on the next
@@ -555,7 +637,7 @@ export class Runtime {
         "App identity changed. Restore fleet.json or explicitly unregister and register the new app.",
       );
     }
-    const { stamp, publicRoot, publicFiles, publicInputs } = signature(app.directory);
+    const { stamp, publicRoot, publicFiles, publicInputs, sources } = signature(app.directory);
     if (stamp === app.checked) {
       const failed =
         Boolean(app.buildError) &&
@@ -613,7 +695,12 @@ export class Runtime {
             bytes: Buffer.from(await output.arrayBuffer()),
           })),
         );
+        const digests: Record<string, string> = {};
+        const record = (name: string, bytes: Buffer) => {
+          digests[name] = createHash("sha256").update(bytes).digest("hex");
+        };
         for (const output of [...clientBuffers, ...serverBuffers]) {
+          record(output.name, output.bytes);
           write(path.join(dir, output.name), output.bytes);
         }
         // Compress browser assets once per build instead of on every request.
@@ -636,6 +723,8 @@ export class Runtime {
                 }),
                 gzip(output.bytes, { level: 9 }),
               ]);
+              record(output.name + ".br", br);
+              record(output.name + ".gz", gz);
               write(`${file}.br`, br);
               write(`${file}.gz`, gz);
             }),
@@ -659,8 +748,13 @@ export class Runtime {
         );
         app.auditFiles = [...new Set([...buildInputs, ...publicInputs])];
         app.auditStamp = inputStamp(app.auditFiles);
+        if (publicFiles.size) record("public.json", fs.readFileSync(path.join(dir, "public.json")));
+        const pointer = path.join(this.home, "builds", app.id, "current.json");
+        const active = readShared<PublishedBuild | null>(pointer, null);
         const next: BuildMeta = {
+          digests,
           revision: stamp,
+          doctorQuery: current.doctorQuery,
           jobs: current.jobs || [],
           operations,
           head: headMetadata(current),
@@ -668,18 +762,21 @@ export class Runtime {
           hasClient,
           hasCss: clientBuffers.some((output) => output.name === "app.css"),
         };
-        write(path.join(this.home, "builds", app.id, "current.json"), next);
-        this.unload(app);
-        Object.assign(app, next, {
-          buildDir: dir,
-          buildError: null,
-          buildFailureStamp: undefined,
-          buildFailures: 0,
-          buildRetryAt: 0,
-        });
-        this.pruneBuilds(dir);
-        this.log(app.id, `Build ${stamp.slice(0, 8)} ready`);
-        for (const listener of this.revisionListeners) listener(app);
+        const fingerprint = workerFingerprint(
+          app.directory,
+          sources,
+          client?.metafile,
+          server.metafile,
+          serverBuffers,
+          operations,
+        );
+        let previous = active?.previous;
+        if (active && active.revision !== stamp) {
+          const { previous: _older, pinnedSource: _pin, ...last } = active;
+          previous = last;
+        }
+        this.publish(app, dir, next, previous, undefined, fingerprint);
+        this.pruneBuilds(dir, previous?.revision);
         return true;
       } catch (error) {
         // Still copying, it would recreate the directory and leave a partial
@@ -694,12 +791,13 @@ export class Runtime {
         app.buildRetryAt = Date.now() + buildRetryDelay(app.buildFailures);
         this.log(app.id, `Build failed: ${app.buildError}`);
         if (!app.revision) {
-          const last = readShared<BuildMeta | null>(
+          const last = readShared<PublishedBuild | null>(
             path.join(this.home, "builds", app.id, "current.json"),
             null,
           );
           if (last) {
             app.revision = last.revision;
+            app.doctorQuery = last.doctorQuery;
             app.buildDir = path.join(this.home, "builds", app.id, last.revision);
             app.jobs = last.jobs;
             app.operations = last.operations;
@@ -721,9 +819,114 @@ export class Runtime {
     return app.building;
   }
 
+  private publish(
+    app: LocalAppState,
+    dir: string,
+    next: BuildMeta,
+    previous?: BuildMeta,
+    pinnedSource?: string,
+    fingerprint?: string,
+  ) {
+    const preserve =
+      fingerprint &&
+      app.workerBuild?.revision === app.revision &&
+      app.workerBuild?.fingerprint === fingerprint &&
+      app.worker &&
+      !app.warming &&
+      sameWorkerEnv(app);
+
+    write(path.join(path.dirname(dir), "current.json"), { ...next, previous, pinnedSource });
+    if (!preserve) this.unload(app);
+    Object.assign(app, next, {
+      workerBuild: fingerprint ? { revision: next.revision, fingerprint } : undefined,
+      // Retained JSON omits absent fields. A probe belongs only to its own revision.
+      doctorQuery: next.doctorQuery,
+      buildDir: dir,
+      buildError: null,
+      buildFailureStamp: undefined,
+      buildFailures: 0,
+      buildRetryAt: 0,
+      checked: pinnedSource ?? next.revision,
+    });
+    this.log(app.id, `Build ${next.revision.slice(0, 8)} ready`);
+    for (const listener of this.revisionListeners) listener(app);
+  }
+
+  async rollback(app: LocalAppState) {
+    if (app.building || app.rebuild) throw new Error("Wait for the build to finish.");
+    const root = path.join(this.home, "builds", app.id);
+    const pointer = path.join(root, "current.json");
+    const active = readShared<PublishedBuild | null>(pointer, null);
+    const target = active?.previous;
+    if (
+      !active ||
+      active.revision !== app.revision ||
+      !target?.digests ||
+      !/^[a-f0-9]{64}$/.test(target.revision) ||
+      target.revision === active.revision
+    ) {
+      throw new Error("No verified previous build is available.");
+    }
+    const source = signature(app.directory).stamp;
+    if (source !== app.checked)
+      throw new Error("The checkout changed. Wait for Fleet to build it.");
+    const dir = path.resolve(root, target.revision);
+    // Windows can spell the same directory with a short or long name.
+    // Check each component below the build root without following links.
+    if (!(await lstat(dir)).isDirectory()) throw new Error("Invalid retained build directory.");
+    const signal = AbortSignal.timeout(25000);
+    const check = async (name: string, digest: string) => {
+      const file = path.resolve(dir, name);
+      if (!file.startsWith(dir + path.sep) || !(await lstat(file)).isFile())
+        throw new Error("Invalid retained build file.");
+      for (let parent = path.dirname(file); parent !== dir; parent = path.dirname(parent)) {
+        if (!(await lstat(parent)).isDirectory())
+          throw new Error("Invalid retained build directory.");
+      }
+      const hash = createHash("sha256");
+      await pipeline(fs.createReadStream(file), hash, { signal });
+      if (hash.digest("hex") !== digest) throw new Error(`Damaged retained build file: ${name}`);
+    };
+    const required = ["server.mjs"];
+    if (target.hasClient) required.push("app.js");
+    if (target.hasCss) required.push("app.css");
+    if (target.hasPublic) required.push("public.json");
+    if (required.some((name) => !target.digests?.[name]))
+      throw new Error("Incomplete retained build.");
+    for (const [file, digest] of Object.entries(target.digests)) await check(file, digest);
+    if (target.hasPublic) {
+      const stamps = Object.entries(publicStamps(dir));
+      if (!stamps.length) throw new Error("Incomplete retained public files.");
+      for (const [file, stamp] of stamps) await check(path.join("public", file), stamp.digest);
+    }
+    const operations = await this.validate(path.join(dir, "server.mjs"));
+    if (
+      !isDeepStrictEqual(operations, target.operations) ||
+      target.jobs.some((job) => !operations.jobs.includes(job.name))
+    ) {
+      throw new Error("The retained app does not match its operation or job definitions.");
+    }
+    // Do not interrupt a write or publish over a concurrent build, edit or rollback.
+    if (
+      this.closed ||
+      this.apps.get(app.id) !== app ||
+      app.building ||
+      app.rebuild ||
+      app.warming ||
+      app.pending.size ||
+      app.revision !== active.revision ||
+      signature(app.directory).stamp !== source ||
+      !isDeepStrictEqual(readShared<PublishedBuild | null>(pointer, null), active)
+    ) {
+      throw new Error("App busy or changed during rollback. Try again.");
+    }
+    this.publish(app, dir, target, undefined, source);
+    return { previous: active.revision, revision: target.revision };
+  }
+
   // Delete old builds in the background: a large public directory takes long
   // enough to hold up requests to every app.
-  pruneBuilds(current: string): void {
+  pruneBuilds(current: string, previous?: string): void {
     const parent = path.dirname(current);
     const entries = fs.readdirSync(parent, { withFileTypes: true }).filter((e) => e.isDirectory());
     // Left by a daemon that stopped partway through deleting them.
@@ -731,7 +934,7 @@ export class Runtime {
     const older = entries
       .filter((e) => !e.name.startsWith(".") && e.name !== path.basename(current))
       .map((e) => ({ name: e.name, time: fs.statSync(path.join(parent, e.name)).mtimeMs }))
-      .sort((a, b) => b.time - a.time);
+      .sort((a, b) => Number(b.name === previous) - Number(a.name === previous) || b.time - a.time);
     for (const old of older.slice(2)) {
       // Move it aside first so a new build can use the same revision right away.
       const aside = `.old-${randomUUID()}`;
@@ -808,16 +1011,18 @@ export class Runtime {
       const database = path.join(this.home, "data", app.id, "app.sqlite");
       fs.mkdirSync(path.dirname(database), { recursive: true, mode: 0o700 });
       const envFile = path.join(app.directory, ".env.fleet.server");
+      const env = fs.existsSync(envFile) ? fs.readFileSync(envFile, "utf8") : "";
       const worker = new Worker(new URL("./app-worker.ts", import.meta.url), {
         workerData: {
           encodedReplies: true,
           module: pathToFileURL(path.join(app.buildDir, "server.mjs")).href,
           database,
           appName: app.name,
-          env: fs.existsSync(envFile) ? parseEnv(fs.readFileSync(envFile, "utf8")) : {},
+          env: parseEnv(env),
         },
         resourceLimits: { maxOldGenerationSizeMb: 128 },
       });
+      app.workerEnv = createHash("sha256").update(env).digest("hex");
       app.worker = worker;
       app.lastUsed = Date.now();
       app.generation++;
@@ -833,6 +1038,7 @@ export class Runtime {
             operations?: OperationMap;
             log?: string;
             data?: boolean;
+            unaffected?: string[];
             emitted?: EmittedEvent[];
             depth?: number;
             id?: string;
@@ -849,7 +1055,7 @@ export class Runtime {
             } else if (message.log) {
               this.log(app.id, message.log);
             } else if (message.data) {
-              this.dataChanged(app);
+              this.dataChanged(app, message.unaffected);
               if (message.emitted?.length) {
                 const depth = message.depth ?? 0;
                 for (const item of message.emitted) {
@@ -913,10 +1119,21 @@ export class Runtime {
     kind: OperationKind,
     name: string,
     input: unknown,
-    user: { id: string } = { id: "owner" },
-    runId?: string,
-    event?: EventMeta,
+    {
+      user = { id: "owner" },
+      runId,
+      event,
+      idempotencyKey,
+      queryToken,
+    }: {
+      user?: { id: string };
+      runId?: string;
+      event?: EventMeta;
+      idempotencyKey?: string;
+      queryToken?: string;
+    } = {},
   ): Promise<string> {
+    if (idempotencyKey !== undefined) mutationKey(kind, idempotencyKey);
     const worker = await this.wake(app);
     if (app.worker !== worker) {
       throw new Error("App stopped or updated. The operation was not retried.");
@@ -937,13 +1154,25 @@ export class Runtime {
         kind === "jobs" || kind === "events" ? 30_000 : 15_000,
       );
       app.pending.set(id, { resolve, reject, timer });
-      worker.postMessage({ id, kind, name, input, user, runId, event });
+      // An older worker must reject this kind rather than ignore the key.
+      worker.postMessage({
+        id,
+        kind: idempotencyKey === undefined ? kind : "keyedMutation",
+        name,
+        input,
+        user,
+        runId,
+        event,
+        idempotencyKey,
+        queryToken,
+      });
     });
   }
 
   unload(app: LocalAppState): void {
     const worker = app.worker;
     app.worker = null;
+    app.workerEnv = undefined;
     for (const pending of app.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(new Error("App stopped or updated. The operation was not retried."));
@@ -970,7 +1199,7 @@ export class Runtime {
 
   async runJob(app: LocalAppState, job: JobSpec, key: string, runId: string): Promise<void> {
     try {
-      await this.call(app, "jobs", job.name, null, { id: "owner" }, runId);
+      await this.call(app, "jobs", job.name, null, { runId });
       this.finishJob(key, runId, () => ({
         due: Date.now() + job.everySeconds * 1000,
         lastRun: new Date().toISOString(),
@@ -1193,15 +1422,7 @@ export class Runtime {
       depth: delivery.depth,
     };
     try {
-      await this.call(
-        app,
-        "events",
-        delivery.handler,
-        delivery.payload,
-        { id: "owner" },
-        undefined,
-        event,
-      );
+      await this.call(app, "events", delivery.handler, delivery.payload, { event });
       this.finishEventDelivery(delivery.id, (current, store) => {
         store.pending = store.pending.filter((item) => item.id !== current.id);
         store.recent.unshift({
@@ -1271,6 +1492,13 @@ export class Runtime {
     this.ticking = true;
     try {
       this.sync();
+      try {
+        this.backups.tick(this.home, this.apps, (id, error) =>
+          this.log(id, "Scheduled backup: " + error),
+        );
+      } catch (error) {
+        this.log("daemon", "Scheduled backup: " + String(error));
+      }
       const jobsFile = path.join(this.home, "jobs.json");
       // Entries are replaced, never mutated in place, so a shallow copy keeps
       // the shared snapshot intact.
@@ -1401,6 +1629,7 @@ export class Runtime {
       this.unload(app);
     }
     await Promise.allSettled([...this.apps.values()].map((app) => app.building).filter(Boolean));
+    await this.backups.running;
     await Promise.allSettled(this.pruning);
     await Promise.allSettled(this.runningJobs.values());
     await Promise.allSettled(this.runningEvents.values());
