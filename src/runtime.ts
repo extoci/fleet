@@ -85,7 +85,8 @@ function signature(directory: string): SignatureResult {
   return { stamp, publicRoot, publicFiles, publicInputs };
 }
 
-type PublicStamps = Record<string, string>;
+type PublicStamp = { source: string; digest: string };
+type PublicStamps = Record<string, PublicStamp>;
 
 function publicStamps(dir: string): PublicStamps {
   try {
@@ -98,10 +99,15 @@ function publicStamps(dir: string): PublicStamps {
 
 // Link the last build's own copy when the source file has not changed. Builds
 // never link to the live file, which could be edited in place after publishing.
-async function reusePublic(from: string, output: string, stamp: string): Promise<boolean> {
+async function reusePublic(from: string, output: string, stamp: PublicStamp): Promise<boolean> {
   try {
     const copy = await lstat(from);
-    if (!copy.isFile() || copy.size !== Number(stamp.split(":")[2])) return false;
+    if (!copy.isFile() || copy.size !== Number(stamp.source.split(":")[2])) return false;
+    // A same-size overwrite can leave the source stamp unchanged.
+    const hash = createHash("sha256");
+    if (copy.size <= 64 * 1024) hash.update(await fs.promises.readFile(from));
+    else await pipeline(fs.createReadStream(from), hash);
+    if (hash.digest("hex") !== stamp.digest) return false;
     await link(from, output);
     return true;
   } catch {
@@ -110,7 +116,7 @@ async function reusePublic(from: string, output: string, stamp: string): Promise
   }
 }
 
-async function copyPublic(file: string, output: string): Promise<void> {
+async function copyPublic(file: string, output: string): Promise<string> {
   const flags =
     fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
   const source = await open(file, flags);
@@ -125,7 +131,11 @@ async function copyPublic(file: string, output: string): Promise<void> {
     ) {
       throw new Error("A public file changed during the build.");
     }
-    await pipeline(source.createReadStream(), fs.createWriteStream(output, { mode: 0o600 }));
+    const hash = createHash("sha256");
+    const input = source.createReadStream();
+    input.on("data", (chunk) => hash.update(chunk));
+    await pipeline(input, fs.createWriteStream(output, { mode: 0o600 }));
+    return hash.digest("hex");
   } finally {
     await source.close();
   }
@@ -151,12 +161,12 @@ async function snapshotPublic(
       const output = path.join(staging, name);
       try {
         await mkdir(path.dirname(output), { recursive: true, mode: 0o700 });
+        const prior = last[name];
         const reused =
           previous !== null &&
-          last[name] === stamp &&
-          (await reusePublic(path.join(previous, "public", name), output, stamp));
-        if (!reused) await copyPublic(file, output);
-        stamps[name] = stamp;
+          prior?.source === stamp &&
+          (await reusePublic(path.join(previous, "public", name), output, prior));
+        stamps[name] = reused ? prior : { source: stamp, digest: await copyPublic(file, output) };
       } catch (error) {
         failed = true;
         throw error;
