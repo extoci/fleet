@@ -442,6 +442,14 @@ test("one Gate and gateway serve apps from another computer with a pinned root a
   const [registered] = registeredPeers;
   const peerRevision = registered.apps.find((app) => app.name === "remote-notes")?.revision;
   assert.ok(peerRevision);
+  const diagnostics = await runCli<Array<{ check: string; ok: boolean | null; revision?: string }>>(
+    home,
+    "doctor",
+    "remote-notes",
+  );
+  assert.equal(diagnostics.find((row) => row.check === "revision")?.revision, peerRevision);
+  assert.equal(diagnostics.find((row) => row.check === "tls")?.ok, true);
+  assert.equal(diagnostics.find((row) => row.check === "assets")?.ok, true);
   await assert.rejects(
     peerRequest(
       {

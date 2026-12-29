@@ -7,6 +7,8 @@ export function agentContract(name: string): string {
 
 This directory is the app — Fleet registered it in place. Edit client/index.tsx, client/style.css, and server/index.ts (client/index.tsx is optional for headless microservices created with fleet init --service). Fleet builds and updates the app automatically. Do not start Vite or a separate app server.
 
+Use fleet doctor ${name} --json to check the active build, bundles and gateway TLS. Only declare doctorQuery in fleet.json for a side-effect-free query that accepts null and returns true when ready.
+
 Use fleet list --json, fleet inspect ${name} --wait, fleet logs ${name}, and fleet events to inspect the running app. Use fleet check ${name} to typecheck edits against fleet.d.ts. Exercise operations with fleet call ${name} KIND OP [JSON] — KIND is queries, mutations, or jobs — e.g. fleet call ${name} queries notes for reads, or publish events with fleet emit TOPIC [JSON]. Quote JSON arguments for your shell.
 
 The server exports queries, mutations, jobs, and events. See fleet.d.ts for FleetCtx, FleetDb, and FleetEvent. Store persistent JSON in ctx.db. The data is outside the checkout and survives rebuilds. Queries cannot write or emit events.
@@ -52,7 +54,7 @@ When asked to create a Fleet "app", "service", "file", "folder", or "project", s
 
 These commands are normal app work and need no extra authorization — the daemon picks up newly registered apps automatically:
 
-- \`fleet agent\`, \`fleet --help\`, \`fleet --version\`, \`fleet doctor\`
+- \`fleet agent\`, \`fleet --help\`, \`fleet --version\`, \`fleet doctor [APP]\`
 - \`fleet init\`, \`fleet register\`, \`fleet list\`, \`fleet inspect\`, \`fleet logs\`, \`fleet check\`, \`fleet events\`
 - \`fleet call\`, \`fleet emit\`, and \`fleet backup --output FILE\` on the app you are working on (mutations, jobs, and events write real app data)
 
