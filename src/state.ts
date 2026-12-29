@@ -20,6 +20,7 @@ export interface AppManifest extends HeadMetadata {
   id: string;
   name: string;
   jobs?: JobSpec[];
+  doctorQuery?: string;
 }
 
 export interface RegisteredApp extends AppManifest {
@@ -55,6 +56,7 @@ export interface FleetConfig {
 }
 
 export interface RunningInfo {
+  version?: string;
   pid: number;
   httpsPort: number;
   adminPort: number;
@@ -146,6 +148,12 @@ export function manifest(directory: string): AppManifest {
       ))
   ) {
     throw new Error("Each job needs a name and an everySeconds interval of at least 5.");
+  }
+  if (
+    app.doctorQuery !== undefined &&
+    (typeof app.doctorQuery !== "string" || !/^[a-zA-Z][\w-]{0,63}$/.test(app.doctorQuery))
+  ) {
+    throw new Error("doctorQuery must name a query.");
   }
   return app;
 }

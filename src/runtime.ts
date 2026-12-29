@@ -215,6 +215,7 @@ interface PublishedBuild extends BuildMeta {
 
 interface BuildMeta {
   digests?: Record<string, string>;
+  doctorQuery?: string;
   revision: string;
   jobs: JobSpec[];
   operations: OperationMap;
@@ -400,6 +401,7 @@ export class Runtime {
           dirty: true,
           revision: last?.revision,
           checked: last?.pinnedSource,
+          doctorQuery: last?.doctorQuery,
           buildDir: last ? path.join(this.home, "builds", app.id, last.revision) : null,
           jobs: last?.jobs || [],
           operations: last?.operations,
@@ -679,6 +681,7 @@ export class Runtime {
         const next: BuildMeta = {
           digests,
           revision: stamp,
+          doctorQuery: current.doctorQuery,
           jobs: current.jobs || [],
           operations,
           head: headMetadata(current),
@@ -713,6 +716,7 @@ export class Runtime {
           );
           if (last) {
             app.revision = last.revision;
+            app.doctorQuery = last.doctorQuery;
             app.buildDir = path.join(this.home, "builds", app.id, last.revision);
             app.jobs = last.jobs;
             app.operations = last.operations;
@@ -744,6 +748,8 @@ export class Runtime {
     write(path.join(path.dirname(dir), "current.json"), { ...next, previous, pinnedSource });
     this.unload(app);
     Object.assign(app, next, {
+      // Retained JSON omits absent fields. A probe belongs only to its own revision.
+      doctorQuery: next.doctorQuery,
       buildDir: dir,
       buildError: null,
       buildFailureStamp: undefined,

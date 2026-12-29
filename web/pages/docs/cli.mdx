@@ -16,6 +16,7 @@ fleet setup --local
 fleet setup --new-certificate
 fleet daemon
 fleet doctor
+fleet doctor notes --json
 fleet --version
 fleet --help
 ```
@@ -26,6 +27,23 @@ fleet --help
 - `fleet setup --local` configures Fleet on `127.0.0.1` without Tailscale for local testing.
 - `fleet daemon` runs Fleet in the foreground (don't run it alongside the installed background service).
 - `fleet doctor` checks Tailscale, the local daemon, and `gate.fleet` DNS resolution.
+
+### Check one app
+
+Run `fleet doctor notes` for a readable report or add `--json` for an array of checks. Failed checks set exit code 1. Skipped checks have `ok: null`.
+
+The app report compares CLI and local daemon versions, identifies the active revision and checks for missing or empty server, JavaScript and CSS bundles on the checkout computer. A failed rebuild is reported even when the previous build still works. On a gateway, Fleet also checks the app certificate against the Fleet CA and verifies the HTTPS redirect to Gate over loopback. This does not test trust on another device.
+
+By default, Fleet runs no app query. To test the worker, set `"doctorQuery": "ready"` in `fleet.json` and add a query to the server's `queries` object.
+
+```ts
+ready(ctx) {
+  ctx.db.get('settings');
+  return true;
+}
+```
+
+Fleet sends `null` and requires the result `true`. Only choose a query with no side effects. Fleet prevents database writes and event publication in queries, but application code can still call external services.
 
 ## Updating Fleet
 
