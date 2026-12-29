@@ -497,3 +497,21 @@ test("only consecutive local pushes can spare reads and explicit refresh still w
   push("data", 5);
   assert.equal(requests.length, 62);
 });
+
+test("optimistic edits rebase on pushes and settle in reverse order", async () => {
+  const { seen } = watch("notes");
+  await requests[0].reply([1, 2], 1);
+  const remove = (id: number) =>
+    store.preview({ query: "notes", update: (rows: number[]) => rows.filter((n) => n !== id) })!;
+  const first = remove(1),
+    second = remove(2);
+  assert.equal(seen.at(-1), '{"value":[]}');
+  push("data", 2);
+  await requests[1].reply([1, 2, 3], 2);
+  assert.equal(seen.at(-1), '{"value":[3]}');
+  second(true);
+  first(false);
+  assert.equal(seen.at(-1), '{"value":[1,3]}');
+  await requests[2].reply([1, 3, 4], 3);
+  assert.equal(seen.at(-1), '{"value":[1,3,4]}');
+});

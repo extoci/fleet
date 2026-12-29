@@ -148,6 +148,19 @@ ${fs.readFileSync(client, "utf8")}`,
     assert.equal(replayed.status(), 200);
     assert.equal((await replayed.json()).value.text, "My phone can use this app.");
     await page.getByText("My phone can use this app.", { exact: true }).waitFor();
+    // Hold the write until the preview is visible, then reject it.
+    const deletion = "**/__fleet/api/mutations/deleteNote";
+    const held = new Promise<import("playwright-core").Route>((resolve) => {
+      void page.route(deletion, (route) => resolve(route));
+    });
+    const note = page.locator(".notes li");
+    await page.locator(".delete").click();
+    const route = await held;
+    await note.waitFor({ state: "detached" });
+    await route.fulfill({ status: 409, json: { error: "Delete refused" } });
+    await page.getByText("Delete refused").waitFor();
+    await note.waitFor();
+    await page.unroute(deletion);
     assert.equal(await page.evaluate(() => window.isSecureContext && Boolean(crypto.subtle)), true);
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
