@@ -52,7 +52,7 @@ interface Flight {
   losses: number;
   startedAt: number;
   /** Refetch if the reply has no version to compare with the event stream. */
-  verify: boolean;
+  verify?: "initial" | "reconnect";
   abort: AbortController;
 }
 
@@ -100,12 +100,13 @@ function stuck(query: Query): boolean {
   return Boolean(
     query.flight &&
     !pending(query) &&
-    Date.now() - replacedAt < SUSPECT_MS &&
+    (Date.now() - replacedAt < SUSPECT_MS ||
+      (query.listeners.size > 0 && (query.again || query.need > query.flight.known))) &&
     query.retries < MAX_RETRIES,
   );
 }
 
-function start(query: Query, verify = false): void {
+function start(query: Query): void {
   if (stuck(query)) {
     query.retries++;
     query.flight!.abort.abort();
@@ -116,7 +117,6 @@ function start(query: Query, verify = false): void {
     generation,
     losses,
     startedAt: Date.now(),
-    verify,
     abort: new AbortController(),
   };
   query.flight = flight;
@@ -141,11 +141,9 @@ function start(query: Query, verify = false): void {
       trimIdle();
       return;
     }
-    if (
-      query.again ||
-      covered < query.need ||
-      (version === undefined ? flight.verify : covered < known)
-    ) {
+    // A failed initial load has no result to verify. Keep its error visible.
+    const verify = flight.verify === "reconnect" || (flight.verify === "initial" && reply !== null);
+    if (query.again || covered < query.need || (version === undefined ? verify : covered < known)) {
       start(query);
     }
   };
@@ -235,13 +233,15 @@ function onPush(type: string | undefined, version: number | undefined): void {
   }
 }
 
-function onReconnect(): void {
-  forgetIdle();
+function onStreamOpen(): void {
+  if (sourceWasOpen) forgetIdle();
   for (const query of queries.values()) {
-    const flight = pending(query);
-    // Requests made since the stream was lost are checked against the version
-    // that the new stream reports first.
-    if (flight?.losses === losses) flight.verify = true;
+    if (!query.listeners.size) continue;
+    const flight = sourceWasOpen ? pending(query) : query.flight;
+    // A write can land between the first query and the stream opening, too.
+    // Only replies with a version can be checked against the initial state.
+    if (!sourceWasOpen && !flight && query.error) continue;
+    if (flight?.losses === losses) flight.verify = sourceWasOpen ? "reconnect" : "initial";
     else if (flight || query.have === undefined || query.losses !== losses) refresh(query);
   }
 }
@@ -330,10 +330,8 @@ export function wireEvents(): void {
     sourceLost = true;
   });
   source.addEventListener("open", () => {
-    if (sourceWasOpen) {
-      if (!sourceLost) losses++;
-      onReconnect();
-    }
+    if (sourceWasOpen && !sourceLost) losses++;
+    onStreamOpen();
     sourceWasOpen = true;
     sourceLost = false;
     replacements = 0;

@@ -514,18 +514,20 @@ if (useState !== preactUseState || reactRender !== compatRender)
           route.split("/").at(-1),
         ),
       );
-    assert.deepEqual(await requestNames(), ["timedPoll", "defaultPoll", "noPoll", "zeroPoll"]);
+    // The stub above behaves like an older gateway without version headers.
+    // Wait for its one verification pass before advancing the polling clock.
+    const activeQueries = ["timedPoll", "defaultPoll", "noPoll", "zeroPoll"];
+    await page.waitForFunction(
+      () => (window as unknown as { requests: unknown[] }).requests.length >= 8,
+    );
+    assert.deepEqual(await requestNames(), [...activeQueries, ...activeQueries]);
     await page.evaluate(() => {
-      (window as unknown as { delayPoll: boolean }).delayPoll = true;
+      const win = window as unknown as { requests: unknown[]; delayPoll: boolean };
+      win.requests.length = 0;
+      win.delayPoll = true;
     });
     await page.clock.fastForward(10_000);
-    assert.deepEqual(await requestNames(), [
-      "timedPoll",
-      "defaultPoll",
-      "noPoll",
-      "zeroPoll",
-      "timedPoll",
-    ]);
+    assert.deepEqual(await requestNames(), ["timedPoll"]);
 
     // The delayed poll is still running. Once it looks stuck, refreshes stop waiting for it.
     await page.clock.fastForward(6_000);
@@ -533,7 +535,7 @@ if (useState !== preactUseState || reactRender !== compatRender)
     await page.getByRole("button", { name: "Quiet" }).click();
     await page.getByRole("button", { name: "All" }).click();
     await page.getByRole("button", { name: "Leaving" }).click();
-    assert.deepEqual((await requestNames()).slice(5), [
+    assert.deepEqual((await requestNames()).slice(1), [
       "selective",
       "noPoll",
       "quiet",
@@ -555,7 +557,6 @@ if (useState !== preactUseState || reactRender !== compatRender)
         keepalive: true,
       },
     );
-    const activeQueries = ["timedPoll", "defaultPoll", "noPoll", "zeroPoll"];
     const expectRefresh = async (dispatch: string) => {
       await page.evaluate((source) => {
         const win = window as unknown as {
