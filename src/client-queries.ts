@@ -1,3 +1,5 @@
+import { mutationKey } from "./mutation-key.ts";
+
 const VERSION_HEADER = "X-Fleet-Data-Version";
 
 export interface Reply<T> {
@@ -11,12 +13,18 @@ export async function send<T>(
   kind: "queries" | "mutations",
   name: string,
   body: string,
-  keepalive?: boolean,
-  signal?: AbortSignal,
+  {
+    keepalive,
+    signal,
+    idempotencyKey,
+  }: { keepalive?: boolean; signal?: AbortSignal; idempotencyKey?: string } = {},
 ): Promise<Reply<T>> {
-  const response = await fetch(`/__fleet/api/${kind}/${encodeURIComponent(name)}`, {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (idempotencyKey !== undefined) headers["Idempotency-Key"] = mutationKey(kind, idempotencyKey);
+  const route = idempotencyKey === undefined ? kind : "keyed-mutations";
+  const response = await fetch(`/__fleet/api/${route}/${encodeURIComponent(name)}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body,
     keepalive,
     signal,
@@ -147,7 +155,7 @@ function start(query: Query): void {
       start(query);
     }
   };
-  send("queries", query.name, query.body, undefined, flight.abort.signal).then(
+  send("queries", query.name, query.body, { signal: flight.abort.signal }).then(
     (reply) => settle(reply, null),
     (error: unknown) => settle(null, error instanceof Error ? error : new Error(String(error))),
   );

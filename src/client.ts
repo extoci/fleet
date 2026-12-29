@@ -5,9 +5,9 @@ export async function call<T = unknown>(
   kind: "queries" | "mutations",
   name: string,
   input: unknown = null,
-  { keepalive }: { keepalive?: boolean } = {},
+  options: { keepalive?: boolean; idempotencyKey?: string } = {},
 ): Promise<T> {
-  return (await send<T>(kind, name, JSON.stringify(input), keepalive)).value;
+  return (await send<T>(kind, name, JSON.stringify(input), options)).value;
 }
 
 interface Shown<T> {
@@ -69,11 +69,16 @@ export function useQuery<T = unknown>(
 export function useMutation<T = unknown, Input = unknown>(
   name: string,
   { invalidate }: { invalidate?: string[] | false } = {},
-): (input?: Input) => Promise<T> {
+): (input?: Input, options?: { idempotencyKey?: string }) => Promise<T> {
   const names = JSON.stringify(invalidate);
   return useCallback(
-    async (input?: Input) => {
-      const { value, version } = await send<T>("mutations", name, JSON.stringify(input ?? null));
+    async (input?: Input, options?: { idempotencyKey?: string }) => {
+      const { value, version } = await send<T>(
+        "mutations",
+        name,
+        JSON.stringify(input ?? null),
+        options,
+      );
       invalidateQueries(names === undefined ? undefined : JSON.parse(names), version);
       return value;
     },

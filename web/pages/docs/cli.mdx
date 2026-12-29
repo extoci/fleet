@@ -101,13 +101,17 @@ fleet agent --install
 fleet open [NAME]
 fleet list --json
 fleet inspect NAME
+fleet rollback NAME
 fleet logs NAME
 ```
 
 - `fleet open [NAME]` signs your local browser in through Fleet Gate and opens the app or alias. Run it on the gateway. With no name, it opens `https://gate.fleet`.
 - `fleet list --json` returns all registered apps and their build/worker status.
+- `fleet rollback NAME` switches to the previous successful build on the checkout computer. Add `--json` for the previous and active revision IDs. Fleet verifies the retained files, loads the server module and checks job handlers before switching. It needs two successful builds with verification records. If the app is busy, try again when its operations finish.
 - `fleet inspect NAME` shows build revision, exported queries/mutations/jobs, and scheduled job state.
 - `fleet logs NAME` prints the last 100 lines of build output, server `ctx.log` messages, and browser client errors.
+
+Rollback keeps the current database, server environment and source files. Check that the older code can read your current data. Its scheduled jobs run against that data. The selection survives daemon restarts. The next edit resumes normal builds. If that build fails, Fleet keeps serving the selected revision.
 
 ## Calling operations and publishing events
 
@@ -118,6 +122,8 @@ fleet call notes jobs dailyCheck
 fleet emit workout.logged '{"minutes":45}'
 fleet events --json
 ```
+
+For a mutation, add `--idempotency-key KEY` to the first call and any manual retry of that exact call. Generate a new key for each new action. See [retrying a mutation](/docs/apps#retrying-a-mutation) for limits.
 
 The syntax is `fleet call APP queries|mutations|jobs OPERATION [JSON]`. Operations run as the owner on the app's checkout computer. Use `fleet emit TOPIC [JSON]` to publish an event to all matching subscribers, and `fleet events` to inspect active subscriptions, pending retries, and recent deliveries.
 
