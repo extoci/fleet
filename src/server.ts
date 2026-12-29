@@ -1589,6 +1589,12 @@ export async function start(home: string, options: StartOptions = {}) {
         });
         return;
       }
+      if (method === "rollback") {
+        const app = runtime.find(String(args.app || ""));
+        if (!app) throw new Error("Run rollback on the computer that hosts the app.");
+        json(response, 200, await runtime.rollback(app));
+        return;
+      }
       if (method === "doctor") {
         const app = appFor(String(args.app || ""));
         if (!app) {

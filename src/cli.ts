@@ -816,6 +816,16 @@ async function main(): Promise<void> {
     out(formatNotice("info", `Opening ${args[0] || "Fleet"}…`));
     return;
   }
+  if (command === "rollback") {
+    if (args.length !== 1) throw new Error("Usage: fleet rollback APP");
+    const result = await rpc<{ previous: string; revision: string }>("rollback", { app: args[0] });
+    out(
+      values.json
+        ? result
+        : `${args[0]} now runs ${result.revision.slice(0, 8)} until the next edit. Data unchanged.`,
+    );
+    return;
+  }
   if (command === "inspect") {
     if (!args[0]) throw new Error("Usage: fleet inspect NAME [--wait]");
     const full = await rpc<AppListItem>("inspect", { app: args[0], wait: values.wait === true });

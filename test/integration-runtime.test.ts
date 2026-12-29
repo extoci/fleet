@@ -92,6 +92,92 @@ test("live builds retain the previous app on build failure and keep data across 
   }
 });
 
+test("rollback checks retained files, preserves new data and runs retained jobs across restart until edited", async () => {
+  const { home, project, daemon } = await fixture({ pollMs: 3600000 });
+  const app = daemon.runtime.find("notes")!;
+  app.watcher?.close();
+  app.watcher = null;
+  await daemon.runtime.settleBuild(app);
+  const manifestFile = path.join(project, "fleet.json");
+  const metadata = read<Record<string, unknown>>(manifestFile, {});
+  const server = path.join(project, "server", "index.ts");
+  write(manifestFile, {
+    ...metadata,
+    title: "Older",
+    jobs: [{ name: "dailyCheck", everySeconds: 300 }],
+  });
+  write(
+    server,
+    `export default {
+    queries: { saved(ctx) {return [ctx.db.get("new"),ctx.db.get("job")]} },
+    jobs: {dailyCheck(ctx) {ctx.db.set("job",ctx.runId)}}
+  }`,
+  );
+  await daemon.runtime.settleBuild(app);
+  const old = app.revision;
+  const js = path.join(app.buildDir!, "app.js");
+  write(manifestFile, { ...metadata, jobs: [], doctorQuery: "health" });
+  write(
+    server,
+    `export default { queries: {health(){return true}}, mutations: { save(ctx) {ctx.db.set("new",42)} } }`,
+  );
+  await daemon.runtime.settleBuild(app);
+  const current = app.revision;
+  assert.notEqual(current, old);
+  assert.equal(app.doctorQuery, "health");
+  await daemon.runtime.call(app, "mutations", "save", null);
+  const bytes = fs.readFileSync(js);
+  write(js, Buffer.alloc(bytes.length));
+  await assert.rejects(runCli(home, "rollback", "notes"), /Damaged retained build/);
+  assert.equal(app.revision, current);
+  write(js, bytes);
+  // An edit during module validation must win even before the watcher fires.
+  const validate = daemon.runtime.validate.bind(daemon.runtime);
+  const edit = path.join(project, "new.ts");
+  daemon.runtime.validate = async (file) => {
+    const operations = await validate(file);
+    write(edit, "export {};");
+    return operations;
+  };
+  await assert.rejects(runCli(home, "rollback", "notes"), /changed during rollback/);
+  assert.equal(app.revision, current);
+  daemon.runtime.validate = validate;
+  fs.unlinkSync(edit);
+  assert.deepEqual(await runCli(home, "rollback", "notes"), { previous: current, revision: old });
+  assert.deepEqual(await daemon.runtime.call(app, "queries", "saved", null), [42, null]);
+  assert.equal(app.head.title, "Older");
+  assert.equal(app.doctorQuery, undefined);
+  const report = await runCli<Array<{ check: string; skipped?: boolean }>>(home, "doctor", "notes");
+  assert.equal(report.find((row) => row.check === "probe")?.skipped, true);
+  await daemon.close();
+  const restarted = await start(home, {
+    hosts: ["127.0.0.1"],
+    httpsPort: 0,
+    adminPort: 0,
+    noDns: true,
+    pollMs: 3600000,
+  });
+  try {
+    const runtime = restarted.runtime;
+    const pinned = runtime.find("notes")!;
+    await runtime.settleBuild(pinned);
+    assert.equal(pinned.revision, old);
+    assert.equal(pinned.doctorQuery, undefined);
+    write(path.join(home, "jobs.json"), { [`${app.id}/dailyCheck`]: { due: 1, runId: "retry" } });
+    await runtime.tick();
+    await until(() => readJob(home, app.id)?.lastRun);
+    assert.deepEqual(await runtime.call(pinned, "queries", "saved", null), [42, "retry"]);
+    write(server, `export default {queries:{updated(ctx){return ctx.db.get("new")}}}`);
+    pinned.dirty = true;
+    await runtime.settleBuild(pinned);
+    assert.notEqual(pinned.revision, old);
+    assert.deepEqual(pinned.jobs, []);
+    assert.equal(await runtime.call(pinned, "queries", "updated", null), 42);
+  } finally {
+    await restarted.close();
+  }
+}, 15000);
+
 function readJob(home: string, appId: string) {
   const jobs = JSON.parse(fs.readFileSync(path.join(home, "jobs.json"), "utf8")) as Record<
     string,
