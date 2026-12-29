@@ -4,6 +4,10 @@ interface FleetDb {
   set<T>(key: string, value: T): T;
   delete(key: string): boolean;
   list<T = unknown>(prefix?: string): Array<{ key: string; value: T }>;
+  page<T = unknown>(prefix?: string, options?: { limit?: number; cursor?: string | null }): {
+    items: Array<{ key: string; value: T }>;
+    cursor: string | null;
+  };
 }
 
 interface FleetEvent {

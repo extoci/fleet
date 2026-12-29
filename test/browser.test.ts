@@ -39,15 +39,13 @@ browserTest(
     });
     write(
       client,
-      fs.readFileSync(client, "utf8").replace(
-        "import { useState } from 'preact/hooks';",
-        `import { useState } from 'react';
+      `import { useState as reactUseState } from 'react';
 import { useState as preactUseState } from 'preact/hooks';
 import { render as reactRender } from 'react-dom';
 import { render as compatRender } from 'preact/compat';
-if (useState !== preactUseState || reactRender !== compatRender)
-  throw new Error('Multiple Preact copies');`,
-      ),
+if (reactUseState !== preactUseState || reactRender !== compatRender)
+  throw new Error('Multiple Preact copies');
+${fs.readFileSync(client, "utf8")}`,
     );
     write(path.join(home, "config.json"), {
       version: 2,

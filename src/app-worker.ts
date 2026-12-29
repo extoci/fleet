@@ -10,7 +10,7 @@ import {
   MAX_EVENTS_PER_CALL,
   validateEventTopic,
 } from "./events.ts";
-import { listQuery } from "./kv-range.ts";
+import { listQuery, readPage, type PageOptions } from "./kv-range.ts";
 
 interface WorkerInit {
   encodedReplies?: boolean;
@@ -155,6 +155,7 @@ async function run(message: WorkerMessage): Promise<void> {
           const result = statement(db, "DELETE FROM kv WHERE key=?").run(key(nameKey));
           return Number(result.changes) > 0;
         },
+        page: (prefix = "", options?: PageOptions) => readPage(db, key(prefix), options),
         list: (prefix = "") => {
           const validPrefix = key(prefix);
           const query = listQuery(validPrefix);
