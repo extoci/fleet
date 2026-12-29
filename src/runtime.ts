@@ -8,6 +8,7 @@ import { parseEnv, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import zlib from "node:zlib";
 import type { OperationKind, OperationMap } from "./app-definition.ts";
+import { BackupScheduler } from "./backups.ts";
 import { fleetClientPlugin } from "./client-plugin.ts";
 import {
   type EmittedEvent,
@@ -320,6 +321,7 @@ export interface EventStatusView {
 }
 
 export class Runtime {
+  readonly backups = new BackupScheduler();
   home: string;
   idleMs: number;
   apps: Map<string, LocalAppState>;
@@ -1271,6 +1273,13 @@ export class Runtime {
     this.ticking = true;
     try {
       this.sync();
+      try {
+        this.backups.tick(this.home, this.apps, (id, error) =>
+          this.log(id, "Scheduled backup: " + error),
+        );
+      } catch (error) {
+        this.log("daemon", "Scheduled backup: " + String(error));
+      }
       const jobsFile = path.join(this.home, "jobs.json");
       // Entries are replaced, never mutated in place, so a shallow copy keeps
       // the shared snapshot intact.
@@ -1401,6 +1410,7 @@ export class Runtime {
       this.unload(app);
     }
     await Promise.allSettled([...this.apps.values()].map((app) => app.building).filter(Boolean));
+    await this.backups.running;
     await Promise.allSettled(this.pruning);
     await Promise.allSettled(this.runningJobs.values());
     await Promise.allSettled(this.runningEvents.values());

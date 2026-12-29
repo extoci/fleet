@@ -692,3 +692,62 @@ test("the phone setup delivers only the profile, signs in at gate.fleet/phone, a
   assert.equal(replay.headers["set-cookie"], undefined);
   assert.equal(phoneOffCalls, 1);
 });
+
+test("daily snapshots verify restores, rotate owned files and survive a missing destination", async () => {
+  const { home, daemon, project } = await fixture({ pollMs: 3600000 });
+  const app = daemon.runtime.find("notes")!;
+  const dest = path.join(home, "copies");
+  fs.mkdirSync(dest);
+  await daemon.runtime.call(app, "mutations", "addNote", { text: "saved" });
+  assert.equal((await runCli(home, "backups", "notes")).enabled, false);
+  await assert.rejects(
+    runCli(home, "backups", "notes", "enable", "--copy-to", project),
+    /outside app/,
+  );
+  await runCli(home, "backups", "notes", "enable", "--keep", "1", "--copy-to", dest);
+  const { runScheduled, BackupScheduler } = await import("../src/backups.ts");
+  const schedule = new BackupScheduler();
+  schedule.tick(home, daemon.runtime.apps, (_, message) => assert.fail(message));
+  await schedule.running;
+  type Status = {
+    enabled: boolean;
+    local: { file: string; ageSeconds: number };
+    copy: { file: string; error?: string };
+  };
+  const status = () => runCli<Status>(home, "backups", "notes", "status");
+  const first = await status();
+  assert.ok(first.local.ageSeconds < 30);
+  assert.deepEqual(fs.readFileSync(first.local.file), fs.readFileSync(first.copy.file));
+  const manual = path.join(path.dirname(first.local.file), "manual.sqlite");
+  await exportData(home, "notes", manual);
+  const run = { home, id: app.id, now: Date.now() + 86400001 };
+  await daemon.runtime.call(app, "mutations", "addNote", { text: "newer" });
+  fs.renameSync(dest, dest + "-offline");
+  await assert.rejects(runScheduled(run));
+  const second = await status();
+  assert.ok(second.copy.error);
+  assert.ok(fs.existsSync(second.local.file));
+  assert.equal(fs.existsSync(first.local.file), false);
+  assert.ok(fs.existsSync(manual));
+  fs.renameSync(dest + "-offline", dest);
+  // A damaged source must fail the copy restore drill before retention runs.
+  const bytes = fs.readFileSync(second.local.file);
+  fs.writeFileSync(second.local.file, "damaged");
+  await assert.rejects(runScheduled({ ...run, now: run.now + 3600001 }));
+  assert.ok(fs.existsSync(first.copy.file));
+  fs.writeFileSync(second.local.file, bytes);
+  await runScheduled({ ...run, now: run.now + 7200002 });
+  assert.equal((await status()).copy.error, undefined);
+  assert.equal(fs.existsSync(first.copy.file), false);
+  await runCli(home, "backups", "notes", "disable");
+  await runScheduled({ ...run, now: run.now + 86400001 });
+  assert.equal((await status()).local.file, second.local.file);
+  const live = await daemon.runtime.call(app, "queries", "notes", null);
+  assert.match(JSON.stringify(live), /newer/);
+  const copy = new DatabaseSync(second.local.file, { readOnly: true });
+  try {
+    assert.match(JSON.stringify(copy.prepare("SELECT value FROM kv").all()), /newer/);
+  } finally {
+    copy.close();
+  }
+}, 15000);

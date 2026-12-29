@@ -104,6 +104,19 @@ fleet backup notes --output notes.sqlite
 
 The destination file must not already exist, and the app must have written data at least once. Keep a copy off that machine alongside your source backups.
 
+Daily backups are off by default. On the checkout computer, run:
+
+```sh
+fleet backups notes enable --keep 7
+fleet backups notes status
+```
+
+The daemon checks for work each minute. It takes the first snapshot when data is available, then another every 24 hours. It restores each new file in a temporary Fleet home and checks the database before it replaces any older snapshot. The live database stays in place. Allow enough free space for the snapshot and the test restore.
+
+Fleet keeps the last seven verified snapshots under `~/.fleet/v2/backups/` by default. Set `--keep` from 1 to 365. To also save a copy elsewhere, run `fleet backups notes enable --keep 7 --copy-to /mnt/private`. Choose an existing private directory outside app checkouts. These files contain unencrypted app data. Each destination rotates separately. A failed copy leaves local backups running. Fleet retries failures after an hour.
+
+Use `fleet backups notes --json` to check file paths, age in seconds and errors. Each `enable` replaces the settings. Omit `--copy-to` to stop copying. Fleet leaves files at former destinations in place. Run `fleet backups notes disable` to stop the schedule and keep existing files. Rotation never includes manual backups.
+
 To restore a snapshot, stop the Fleet service using your OS service controls first (so nothing writes while restoring), then run:
 
 ```sh

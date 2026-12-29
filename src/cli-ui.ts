@@ -316,6 +316,7 @@ const HELP_GROUPS: HelpGroup[] = [
     title: "Data",
     items: [
       ["fleet backup NAME --output FILE", "Snapshot an app's SQLite database"],
+      ["fleet backups NAME [enable | disable]", "Check or change daily backups"],
       ["fleet restore NAME FILE", "Restore an app's SQLite database while stopped"],
     ],
   },
