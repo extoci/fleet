@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { keyConflict, mutationKey } from "./mutation-key.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import { loadApp, type OperationKind, operationKinds, operationNames } from "./app-definition.ts";
@@ -20,7 +22,8 @@ interface WorkerInit {
 
 interface WorkerMessage {
   id: string;
-  kind: OperationKind;
+  kind: OperationKind | "keyedMutation";
+  idempotencyKey?: string;
   name: string;
   input: unknown;
   user: { id: string };
@@ -58,16 +61,50 @@ const key = (value: unknown): string => {
   return value;
 };
 
+// Only keyed writes create this table. It lives in the same transaction as kv.
+function receipt(message: WorkerMessage) {
+  const token = mutationKey("mutations", message.idempotencyKey);
+  const scope = JSON.stringify([message.user.id, token]);
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify([message.name, message.input]))
+    .digest("hex");
+  writeDb.exec(`CREATE TABLE IF NOT EXISTS fleet_receipts (
+    scope TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL
+  )`);
+  const prior = statement(
+    writeDb,
+    "SELECT fingerprint, result FROM fleet_receipts WHERE scope=?",
+  ).get(scope) as { fingerprint: string; result: string } | undefined;
+  if (prior && prior.fingerprint !== fingerprint) throw new Error(keyConflict);
+  return { scope, fingerprint, prior };
+}
+
+function saveReceipt(entry: ReturnType<typeof receipt>, result: string) {
+  if (Buffer.byteLength(result) > 65536) throw new Error("Keyed mutation result exceeds 64 KiB.");
+  statement(writeDb, "INSERT INTO fleet_receipts(scope, fingerprint, result) VALUES (?, ?, ?)").run(
+    entry.scope,
+    entry.fingerprint,
+    result,
+  );
+  writeDb.exec(
+    "DELETE FROM fleet_receipts WHERE rowid IN (SELECT rowid FROM fleet_receipts ORDER BY rowid DESC LIMIT -1 OFFSET 256)",
+  );
+}
+
+function reply(id: string, encoded: string) {
+  // A reinstall can replace this file while the previous daemon is still running.
+  parentPort?.postMessage(
+    init.encodedReplies ? { id, encoded } : { id, value: JSON.parse(encoded) },
+  );
+}
+
 async function run(message: WorkerMessage): Promise<void> {
   let transaction = false;
   try {
-    const { id, kind, name, input, user, runId, event } = message;
+    const { id, name, input, user, runId, event } = message;
+    const kind = message.kind === "keyedMutation" ? "mutations" : message.kind;
     if (!operationKinds.includes(kind)) {
       throw new Error("Unknown operation kind.");
-    }
-    const handlers = app[kind] || {};
-    if (!Object.hasOwn(handlers, name) || typeof handlers[name] !== "function") {
-      throw new Error(`No ${kind} handler named ${name}.`);
     }
     const writable = kind !== "queries";
     const db = writable ? writeDb : readDb;
@@ -141,11 +178,22 @@ async function run(message: WorkerMessage): Promise<void> {
       db.exec("BEGIN IMMEDIATE");
       transaction = true;
     }
+    const entry = message.kind === "keyedMutation" ? receipt(message) : undefined;
+    if (entry?.prior) {
+      db.exec("COMMIT");
+      transaction = false;
+      return reply(id, entry.prior.result);
+    }
+    const handlers = app[kind] || {};
+    if (!Object.hasOwn(handlers, name) || typeof handlers[name] !== "function") {
+      throw new Error(`No ${kind} handler named ${name}.`);
+    }
     const value = await handlers[name](ctx, input);
     const encoded = JSON.stringify(value ?? null);
     if (encoded.length > 2_000_000) {
       throw new Error("Operation response exceeds 2 MB.");
     }
+    if (entry) saveReceipt(entry, encoded);
     if (transaction) {
       db.exec("COMMIT");
       transaction = false;
@@ -154,10 +202,7 @@ async function run(message: WorkerMessage): Promise<void> {
         ...(emitted.length ? { emitted, depth: event ? event.depth + 1 : 0 } : {}),
       });
     }
-    // A reinstall can replace this file while the previous daemon is still running.
-    parentPort?.postMessage(
-      init.encodedReplies ? { id, encoded } : { id, value: JSON.parse(encoded) },
-    );
+    reply(id, encoded);
   } catch (error) {
     if (transaction) writeDb.exec("ROLLBACK");
     throw error;

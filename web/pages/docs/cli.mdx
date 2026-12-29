@@ -119,6 +119,8 @@ fleet emit workout.logged '{"minutes":45}'
 fleet events --json
 ```
 
+For a mutation, add `--idempotency-key KEY` to the first call and any manual retry of that exact call. Generate a new key for each new action. See [retrying a mutation](/docs/apps#retrying-a-mutation) for limits.
+
 The syntax is `fleet call APP queries|mutations|jobs OPERATION [JSON]`. Operations run as the owner on the app's checkout computer. Use `fleet emit TOPIC [JSON]` to publish an event to all matching subscribers, and `fleet events` to inspect active subscriptions, pending retries, and recent deliveries.
 
 ## Backups and restores

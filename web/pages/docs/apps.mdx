@@ -100,9 +100,25 @@ Client helpers give you fine-grained control when you need it:
 
 - `useQuery(name, input?, { pollMs? })` returns `{ data, error }` and refreshes immediately when Fleet pushes a data-change event, when the tab becomes visible, and when the event stream reconnects. It does not poll by default; pass a positive `pollMs` only when an app explicitly needs interval polling. A view that mounts again shows its last result while it refreshes, unless app data has changed. When `input` changes, `data` keeps the previous result until the new one loads.
 - `useMutation(name, { invalidate? })` refreshes all active queries by default. Pass `{ invalidate: ['notes'] }` to refresh specific queries or `{ invalidate: false }` to skip refreshing.
-- `call(kind, name, input?, { keepalive? })` invokes an operation directly without refetching queries — handy with `{ keepalive: true }` for small writes on page unload.
+- `call(kind, name, input?, { keepalive?, idempotencyKey? })` invokes an operation directly without refetching queries — handy with `{ keepalive: true }` for small writes on page unload.
 
 Uncaught browser errors and unhandled promise rejections are automatically reported back to Fleet and written to `fleet logs APP`, so your agent can spot frontend crashes without opening DevTools.
+
+## Retrying a mutation
+
+If the connection drops after a save, Fleet may have committed the change. To make a manual retry safe, generate one key per user action. Keep that key and the original input until you receive the result.
+
+```ts
+const add = useMutation('addNote');
+const options = { idempotencyKey: crypto.randomUUID() };
+await add({ text: 'Milk' }, options);
+```
+
+For a direct call, pass the same options as the fourth argument to `call('mutations', 'addNote', input, options)`. Fleet never retries the write for you. Update the gateway and app computer before using keys. An older gateway or peer rejects a keyed request. Never retry it without the key.
+
+Fleet stores the result in the same SQLite transaction as the write. A matching retry returns that result without running the handler or emitting its events again. Reusing the key for another mutation or different JSON input, including a different property order, fails. Keys accept 1 to 128 ASCII letters, digits, periods, underscores, colons or hyphens.
+
+Each app keeps its latest 256 successful keyed writes. After eviction a key can run again. Keyed results over 64 KiB of JSON roll back the transaction. External effects such as requests to another service can survive a rollback. Use that service's own idempotency support for those effects.
 
 ## Fleet UI kit
 

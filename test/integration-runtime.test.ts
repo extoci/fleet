@@ -349,6 +349,79 @@ test("data snapshots are consistent and restoring requires the daemon to be stop
   }
 });
 
+test("keyed mutations serialize retries, survive unload and roll back oversized results", async () => {
+  const { home, project, daemon, ca } = await fixture({ pollMs: 3600000 });
+  const runtime = daemon.runtime;
+  const app = runtime.find("notes")!;
+  write(
+    path.join(project, "server", "index.ts"),
+    `export default {
+    queries:{count(ctx){return ctx.db.get("n")}},
+    mutations:{add(ctx,input){
+      const count = (ctx.db.get("n") ?? 0) + 1;
+      ctx.db.set("n",count);
+      if (input === "fail") throw new Error("cancelled");
+      if (input === "large") return "界".repeat(30000);
+      return count;
+    }}
+  }`,
+  );
+  app.dirty = true;
+  await runtime.settleBuild(app);
+  const auth = await signin(daemon, ca);
+  const post = (input: string) =>
+    request(daemon, ca, "notes.fleet", "/__fleet/api/keyed-mutations/add", {
+      ...auth,
+      method: "POST",
+      headers: { "Idempotency-Key": "action" },
+      data: JSON.stringify(input),
+    });
+  const version = app.dataVersion;
+  for (const [input, error] of [
+    ["fail", /cancelled/],
+    ["large", /64 KiB/],
+  ] as const) {
+    const failed = await post(input);
+    assert.equal(failed.status, 500);
+    assert.match(failed.text, error);
+  }
+  assert.equal(await runtime.call(app, "queries", "count", null), null);
+  const results = await Promise.all([post("ok"), post("ok")]);
+  for (const result of results) {
+    assert.equal(result.status, 200, result.text);
+    assert.deepEqual(JSON.parse(result.text), { value: 1 });
+  }
+  runtime.unload(app);
+  const retry = await runCli(
+    home,
+    "call",
+    "notes",
+    "mutations",
+    "add",
+    JSON.stringify("ok"),
+    "--idempotency-key",
+    "action",
+  );
+  assert.deepEqual(retry, { value: 1 });
+  const conflict = await post("changed");
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.text, /different mutation or input/);
+  assert.equal(app.dataVersion, version + 1);
+  for (let i = 0; i < 256; i++)
+    await runtime.call(app, "mutations", "add", null, { idempotencyKey: String(i) });
+  const db = new DatabaseSync(path.join(home, "data", app.id, "app.sqlite"), { readOnly: true });
+  try {
+    assert.equal(db.prepare("SELECT count(*) AS n FROM fleet_receipts").get()?.n, 256);
+  } finally {
+    db.close();
+  }
+  assert.equal(await runtime.call(app, "mutations", "add", null, { idempotencyKey: "255" }), 257);
+  assert.equal(
+    await runtime.call(app, "mutations", "add", "ok", { idempotencyKey: "action" }),
+    258,
+  );
+}, 15000);
+
 test("root persists and the Apple profile contains only a public certificate", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-v2-cert-"));
   cleanups.push(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -490,6 +563,37 @@ test("one Gate and gateway serve apps from another computer with a pinned root a
     (JSON.parse(query.text) as { value: Array<{ text: string }> }).value[0].text,
     "Stored on the checkout computer",
   );
+  const keyed = () =>
+    request(gateway, ca, "remote-notes.fleet", "/__fleet/api/keyed-mutations/addNote", {
+      ...auth,
+      method: "POST",
+      data: JSON.stringify({ text: "Once" }),
+      headers: { "Idempotency-Key": "remote-1" },
+    });
+  // An old node accepts call but rejects the new method. Exercise its unknown-method
+  // response over TLS and check that the gateway never falls back to call.
+  const call = Peers.prototype.call;
+  const methods: string[] = [];
+  Peers.prototype.call = function (app, method, args) {
+    if (method === "call" || method === "keyedMutation") methods.push(method);
+    return call.call(this, app, method === "keyedMutation" ? "unsupported" : method, args);
+  };
+  try {
+    const unsupported = await keyed();
+    assert.equal(unsupported.status, 500);
+    assert.match(unsupported.text, /Unknown computer operation/);
+    assert.deepEqual(methods, ["keyedMutation"]);
+  } finally {
+    Peers.prototype.call = call;
+  }
+  const before = checkout.dataVersion;
+  const firstWrite = await keyed();
+  const retried = await keyed();
+  assert.equal(firstWrite.status, 200, firstWrite.text);
+  assert.equal(retried.status, 200, retried.text);
+  assert.equal(JSON.parse(firstWrite.text).value.text, "Once");
+  assert.equal(retried.text, firstWrite.text);
+  assert.equal(checkout.dataVersion, before + 1);
   const stream = await streamEvents(gateway, ca, "remote-notes.fleet", auth);
   try {
     await until(() => stream.events.length > 0, 1000);
