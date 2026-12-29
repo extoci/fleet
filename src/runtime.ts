@@ -37,6 +37,7 @@ import {
 } from "./state.ts";
 
 interface SignatureResult {
+  sources: Map<string, string>;
   stamp: string;
   publicRoot: string;
   publicFiles: Map<string, string>;
@@ -45,6 +46,7 @@ interface SignatureResult {
 
 function signature(directory: string): SignatureResult {
   const files: string[] = [];
+  const sources = new Map<string, string>();
   const publicFiles = new Map<string, string>();
   const publicRoot = path.join(directory, "public");
   const publicInputs = [publicRoot];
@@ -64,11 +66,13 @@ function signature(directory: string): SignatureResult {
       } else if (item.isFile()) {
         const stat = fs.lstatSync(file);
         if (!stat.isFile()) continue;
+        const identity = `${stat.ino}:${stat.mtimeMs}:${stat.size}:${stat.ctimeMs}`;
+        sources.set(file, identity);
         const changed = isPublic ? `:${stat.ctimeMs}` : "";
         files.push(`${file}:${stat.mtimeMs}:${stat.size}${changed}`);
         if (isPublic) {
           publicInputs.push(file);
-          publicFiles.set(file, `${stat.ino}:${stat.mtimeMs}:${stat.size}:${stat.ctimeMs}`);
+          publicFiles.set(file, identity);
         }
       }
       if (files.length > 10000) {
@@ -80,9 +84,59 @@ function signature(directory: string): SignatureResult {
   }
 
   walk(directory);
-  files.push(inputStamp([path.join(directory, ".env.fleet.server")]));
+  const env = path.join(directory, ".env.fleet.server");
+  const envStamp = inputStamp([env]);
+  files.push(envStamp);
+  sources.set(env, envStamp);
   const stamp = createHash("sha256").update(files.sort().join("\n")).digest("hex");
-  return { stamp, publicRoot, publicFiles, publicInputs };
+  return { stamp, publicRoot, publicFiles, publicInputs, sources };
+}
+
+// A worker can outlive its build directory only for a self-contained server.
+// Compare both successful builds. Only the contents of known client-only inputs
+// may differ. Changes to the input set, shared files or other paths invalidate it.
+function workerFingerprint(
+  directory: string,
+  sources: Map<string, string>,
+  client: Bun.BuildMetafile | undefined,
+  server: Bun.BuildMetafile | undefined,
+  outputs: Array<{ name: string; bytes: Buffer }>,
+  operations: OperationMap,
+): string | undefined {
+  if (!client || !server || outputs.length !== 1 || outputs[0].name !== "server.mjs") return;
+  const serverFiles = new Set(Object.keys(server.inputs).map((file) => path.resolve(file)));
+  if (
+    !serverFiles.has(path.join(directory, "server", "index.ts")) ||
+    [...serverFiles].some((file) => !sources.has(file)) ||
+    Object.values(server.inputs).some((input) => input.imports.some((item) => item.external)) ||
+    Object.values(server.outputs).some((output) => output.imports.length)
+  )
+    return;
+  const bundle = outputs[0].bytes;
+  // Computed imports and relative file access can escape the static graph.
+  if (/\b(?:import\s*[.(]|require\s*\(|__dirname|__filename|Bun\s*\.)/.test(bundle.toString()))
+    return;
+  const clientFiles = new Set(Object.keys(client.inputs).map((file) => path.resolve(file)));
+  const root = path.join(directory, "client") + path.sep;
+  const hash = createHash("sha256").update(bundle).update(JSON.stringify(operations));
+  hash.update(JSON.stringify([...serverFiles].sort()));
+  for (const [file, stamp] of sources) {
+    const clientOnly = file.startsWith(root) && clientFiles.has(file) && !serverFiles.has(file);
+    hash.update(JSON.stringify([file, clientOnly ? null : stamp]));
+  }
+  return hash.digest("hex");
+}
+
+// A cold wake reads the environment separately from the build. Check the
+// actual worker input too, including replacements with the same size and mtime.
+function sameWorkerEnv(app: LocalAppState): boolean {
+  const file = path.join(app.directory, ".env.fleet.server");
+  try {
+    const env = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    return createHash("sha256").update(env).digest("hex") === app.workerEnv;
+  } catch {
+    return false;
+  }
 }
 
 type PublicStamp = { source: string; digest: string };
@@ -233,6 +287,8 @@ export interface LocalAppState extends RegisteredApp {
   building: Promise<boolean> | null;
   warming: Promise<Worker> | null;
   generation: number;
+  workerEnv?: string;
+  workerBuild?: { revision: string; fingerprint: string };
   dataVersion: number;
   // Highest version on disk. Versions up to it need no further write.
   dataVersionReserved: number;
@@ -557,7 +613,7 @@ export class Runtime {
         "App identity changed. Restore fleet.json or explicitly unregister and register the new app.",
       );
     }
-    const { stamp, publicRoot, publicFiles, publicInputs } = signature(app.directory);
+    const { stamp, publicRoot, publicFiles, publicInputs, sources } = signature(app.directory);
     if (stamp === app.checked) {
       const failed =
         Boolean(app.buildError) &&
@@ -671,9 +727,25 @@ export class Runtime {
           hasClient,
           hasCss: clientBuffers.some((output) => output.name === "app.css"),
         };
+        const fingerprint = workerFingerprint(
+          app.directory,
+          sources,
+          client?.metafile,
+          server.metafile,
+          serverBuffers,
+          operations,
+        );
+        const preserve =
+          fingerprint &&
+          app.workerBuild?.revision === app.revision &&
+          app.workerBuild?.fingerprint === fingerprint &&
+          app.worker &&
+          !app.warming &&
+          sameWorkerEnv(app);
         write(path.join(this.home, "builds", app.id, "current.json"), next);
-        this.unload(app);
+        if (!preserve) this.unload(app);
         Object.assign(app, next, {
+          workerBuild: fingerprint ? { revision: stamp, fingerprint } : undefined,
           buildDir: dir,
           buildError: null,
           buildFailureStamp: undefined,
@@ -812,16 +884,18 @@ export class Runtime {
       const database = path.join(this.home, "data", app.id, "app.sqlite");
       fs.mkdirSync(path.dirname(database), { recursive: true, mode: 0o700 });
       const envFile = path.join(app.directory, ".env.fleet.server");
+      const env = fs.existsSync(envFile) ? fs.readFileSync(envFile, "utf8") : "";
       const worker = new Worker(new URL("./app-worker.ts", import.meta.url), {
         workerData: {
           encodedReplies: true,
           module: pathToFileURL(path.join(app.buildDir, "server.mjs")).href,
           database,
           appName: app.name,
-          env: fs.existsSync(envFile) ? parseEnv(fs.readFileSync(envFile, "utf8")) : {},
+          env: parseEnv(env),
         },
         resourceLimits: { maxOldGenerationSizeMb: 128 },
       });
+      app.workerEnv = createHash("sha256").update(env).digest("hex");
       app.worker = worker;
       app.lastUsed = Date.now();
       app.generation++;
@@ -948,6 +1022,7 @@ export class Runtime {
   unload(app: LocalAppState): void {
     const worker = app.worker;
     app.worker = null;
+    app.workerEnv = undefined;
     for (const pending of app.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(new Error("App stopped or updated. The operation was not retried."));

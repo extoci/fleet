@@ -245,3 +245,100 @@ test("data versions never repeat after a crash and do not write a file per commi
   assert.equal(first.found.dataVersion, start + 2_500);
   assert.ok(reopen().found.dataVersion >= first.found.dataVersion);
 });
+
+test("client edits keep a pending mutation and idle unload still reopens the latest build", async () => {
+  const { app, runtime, project } = await fixture();
+  app.watcher?.close();
+  app.watcher = null;
+  fs.writeFileSync(
+    path.join(project, "server", "index.ts"),
+    `
+    let release;
+    export default {
+      mutations:{async save(ctx){
+        ctx.db.set("saved",true);
+        await new Promise(resolve => { release = resolve; });
+        return "committed";
+      }},
+      queries:{
+        ready(){return Boolean(release)},
+        resume(){ release(); },
+        saved(ctx){return ctx.db.get("saved")}
+      }
+    };
+  `,
+  );
+  await runtime.settleBuild(app);
+  const worker = await runtime.wake(app);
+  const pending = runtime.call(app, "mutations", "save", null);
+  void pending.catch(() => {});
+  const deadline = Date.now() + 2000;
+  while (!(await runtime.call(app, "queries", "ready", null))) {
+    assert.ok(Date.now() < deadline, "The mutation did not start.");
+    await delay(5);
+  }
+  const revision = app.revision;
+  for (const file of ["index.tsx", "style.css", "index.tsx"]) {
+    fs.appendFileSync(path.join(project, "client", file), "\n/* client edit */\n");
+    await runtime.settleBuild(app);
+    assert.equal(app.buildError, null);
+    assert.ok(app.worker === worker, "A client edit interrupted the mutation.");
+  }
+  assert.notEqual(app.revision, revision);
+  await runtime.call(app, "queries", "resume", null);
+  assert.equal(await pending, "committed");
+  app.lastUsed = 0;
+  await runtime.tick();
+  assert.equal(app.worker, null);
+  assert.equal(await runtime.call(app, "queries", "saved", null), true);
+  assert.equal(app.generation, 2);
+});
+
+test("shared inputs, environment changes and unknown dependencies replace the worker", async () => {
+  const { app, runtime, project } = await fixture();
+  app.watcher?.close();
+  app.watcher = null;
+  const shared = path.join(project, "client", "shared.ts");
+  const client = path.join(project, "client", "index.tsx");
+  const server = path.join(project, "server", "index.ts");
+  fs.writeFileSync(shared, "export const label = 'first';");
+  fs.appendFileSync(client, "\nimport { label } from './shared'; document.title=label;");
+  fs.writeFileSync(
+    server,
+    `import { label } from '../client/shared'; export default {queries:{read(ctx){return [label,ctx.env.TEST]}}};`,
+  );
+  await runtime.settleBuild(app);
+  const read = () => runtime.call(app, "queries", "read", null);
+  assert.deepEqual(await read(), ["first", null]);
+  const edit = async (file: string, content: string) => {
+    const generation = app.generation;
+    fs.writeFileSync(file, content);
+    await runtime.settleBuild(app);
+    assert.equal(app.buildError, null);
+    const value = await read();
+    assert.equal(app.generation, generation + 1);
+    return value;
+  };
+  // Even a shared edit that compiles to identical bytes requires a new worker.
+  await edit(shared, "export const label = 'first'; // changed");
+  assert.deepEqual(await edit(shared, "export const label = 'second';"), ["second", null]);
+  assert.deepEqual(await edit(path.join(project, ".env.fleet.server"), "TEST=updated"), [
+    "second",
+    "updated",
+  ]);
+  // An editor can restore an environment file's timestamp while saving the UI.
+  const env = path.join(project, ".env.fleet.server");
+  const original = fs.statSync(env);
+  fs.writeFileSync(env, "TEST=changed");
+  fs.utimesSync(env, original.atime, original.mtime);
+  assert.deepEqual(await edit(client, fs.readFileSync(client, "utf8") + "\n// style"), [
+    "second",
+    "changed",
+  ]);
+  await edit(path.join(project, "client", "untracked.txt"), "unknown");
+  await edit(
+    server,
+    `import fs from 'node:fs'; export default {queries:{read(){return typeof fs.readFile}}};`,
+  );
+  await edit(client, fs.readFileSync(client, "utf8") + "\n// edit");
+});
