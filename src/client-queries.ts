@@ -65,7 +65,14 @@ interface Flight {
 }
 
 /** One name and input, shared by every component that shows it. */
+interface Layer {
+  update: (value: unknown) => unknown;
+  confirmedAfter?: number;
+}
+
 export interface Query {
+  layers?: Layer[];
+  base?: string;
   name: string;
   body: string;
   listeners: Set<(query: Query) => void>;
@@ -139,7 +146,12 @@ function start(query: Query): void {
       query.settled = request;
       query.losses = flight.losses;
       query.have = version === undefined || covered < 0 ? undefined : covered;
-      if (reply) query.text = reply.text;
+      if (reply) query.base = reply.text;
+      if (query.layers)
+        query.layers = query.layers.filter(
+          (layer) => layer.confirmedAfter === undefined || request <= layer.confirmedAfter,
+        );
+      project(query);
       query.error = error;
       for (const listener of [...query.listeners]) listener(query);
     }
@@ -159,6 +171,49 @@ function start(query: Query): void {
     (reply) => settle(reply, null),
     (error: unknown) => settle(null, error instanceof Error ? error : new Error(String(error))),
   );
+}
+
+// Keep the authoritative result separate so a push or failure can rebase
+// every remaining edit in submission order, even when replies arrive reversed.
+function project(query: Query) {
+  query.text = query.base;
+  if (!query.base || !query.layers?.length) return;
+  try {
+    let value = JSON.parse(query.base).value;
+    for (const layer of query.layers) value = layer.update(value);
+    if (value !== undefined) query.text = JSON.stringify({ value });
+  } catch {
+    // An incompatible result must never prevent a write or break refreshes.
+    query.text = query.base;
+  }
+}
+
+export function preview<Data>(edit?: {
+  query: string;
+  input?: unknown;
+  update: (current: Data) => Data;
+}) {
+  if (!edit) return;
+  const query = queries.get(`${edit.query}:${JSON.stringify(edit.input ?? null)}`);
+  if (!query?.listeners.size || !query.base) return;
+  const layer: Layer = { update: (value) => edit.update(value as Data) };
+  (query.layers ??= []).push(layer);
+  const notify = () => {
+    project(query);
+    for (const listener of [...query.listeners]) listener(query);
+  };
+  notify();
+  return (success: boolean) => {
+    if (!query.layers?.includes(layer)) return;
+    if (success) layer.confirmedAfter = query.requested;
+    else {
+      query.layers = query.layers.filter((item) => item !== layer);
+      notify();
+    }
+    // A lost response can also mean the write committed. Only a read started
+    // after settlement is guaranteed to include the outcome.
+    refresh(query);
+  };
 }
 
 /** Whether the result includes every change this page knows about. */
@@ -389,6 +444,10 @@ export function subscribe(
   return () => {
     current.listeners.delete(listener);
     if (current.listeners.size || queries.get(key) !== current) return;
+    if (current.layers?.length) {
+      queries.delete(key);
+      return;
+    }
     // Move it to the end so the least recently shown result is dropped first.
     queries.delete(key);
     queries.set(key, current);

@@ -57,5 +57,5 @@ declare module "fleet/client" {
   export function useMutation<T = unknown, Input = unknown>(
     name: string,
     options?: { invalidate?: string[] | false },
-  ): (input?: Input, options?: { idempotencyKey?: string }) => Promise<T>;
+  ): <Data = unknown>(input?: Input, options?: { idempotencyKey?: string; optimistic?: {query:string; input?:unknown; update:(current:Data)=>Data} }) => Promise<T>;
 }

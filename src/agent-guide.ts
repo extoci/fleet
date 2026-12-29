@@ -27,6 +27,8 @@ For Fleet-styled UI, import components from fleet/ui. Use AppShell and Page for 
 
 useQuery refreshes immediately when Fleet pushes a data-change event, when the tab becomes visible, and when the event stream reconnects; it does not poll on an interval by default. Pass useQuery(name, input, { pollMs }) with a positive interval only when an app explicitly needs polling. useMutation(name, { invalidate }) refreshes all active queries by default. Set invalidate to an array of query names or to false to skip the local refresh. Pass { keepalive: true } as the fourth argument to call for a small write during page unload.
 
+For an optimistic edit pass { optimistic: { query, input, update } } to the mutation function as its second argument. Use a pure, idempotent update because pushes can already include the write. Fleet refreshes the target on settlement.
+
 For manual mutation retries, pass { idempotencyKey } as the second argument to the function returned by useMutation or the fourth argument to call. Use a fresh crypto.randomUUID() for each action. Retry with the same key, operation and JSON input only. Fleet keeps the last 256 successful keyed results per app. Results over 64 KiB roll back. External effects need separate protection. Never retry an unkeyed write automatically.
 
 Put static files in public/. Set title, themeColor, icon, or manifest in fleet.json to change the HTML head — never change name or id. Use paths from the site root, such as /icon.svg, for icon and manifest.
