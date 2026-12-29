@@ -126,6 +126,18 @@ test("rollback checks retained files, preserves new data and runs retained jobs 
   assert.notEqual(current, old);
   assert.equal(app.doctorQuery, "health");
   await daemon.runtime.call(app, "mutations", "save", null);
+  // Even an identical build must not be loaded through a redirected directory.
+  const retained = path.dirname(js);
+  const moved = retained + "-moved";
+  fs.renameSync(retained, moved);
+  fs.symlinkSync(moved, retained, process.platform === "win32" ? "junction" : "dir");
+  try {
+    await assert.rejects(runCli(home, "rollback", "notes"), /Invalid retained build directory/);
+    assert.equal(app.revision, current);
+  } finally {
+    fs.unlinkSync(retained);
+    fs.renameSync(moved, retained);
+  }
   const bytes = fs.readFileSync(js);
   write(js, Buffer.alloc(bytes.length));
   await assert.rejects(runCli(home, "rollback", "notes"), /Damaged retained build/);
