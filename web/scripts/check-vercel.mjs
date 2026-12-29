@@ -18,6 +18,25 @@ assert(
   'Server fallback routing',
 );
 
+// Apply the packaged route conditions before invoking the isolated function.
+const [guard, shared] = config.routes;
+assert.equal(guard.status, 404);
+assert(new RegExp(guard.src).test('/__fleet_shared/docs/cli'));
+assert.deepEqual(shared.methods, ['GET', 'HEAD']);
+assert.equal(shared.continue, true);
+const [transform] = shared.transforms;
+assert.equal(transform.type, 'request.path');
+assert.equal(transform.op, 'set');
+function routed(path, headers) {
+  const request = new Request(`https://fleet.extoci.lol${path}`, { headers });
+  const url = new URL(request.url);
+  for (const { type, key } of shared.missing) {
+    if ((type === 'header' ? request.headers : url.searchParams).has(key)) return request;
+  }
+  url.pathname = url.pathname.replace(new RegExp(shared.src), transform.args);
+  return new Request(url, request);
+}
+
 const functionRoot = join(output, 'functions/index.func');
 const functionConfig = JSON.parse(await readFile(join(functionRoot, '.vc-config.json'), 'utf8'));
 assert.equal(functionConfig.runtime, 'nodejs22.x', 'Node runtime matches package engines');
@@ -44,11 +63,12 @@ try {
     pathToFileURL(join(isolatedRoot, functionConfig.handler)).href
   );
   assert.equal(typeof handler.fetch, 'function', 'Vercel fetch handler');
-  const request = (path) => handler.fetch(new Request(`https://fleet.extoci.lol${path}`));
+  const request = (path) => handler.fetch(routed(path));
 
   for (const [route, page] of pages) {
     const response = await request(route);
     assert.equal(response.status, 200, route);
+    assert(response.headers.has('vercel-cdn-cache-control'), route);
     const html = (await response.text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
     assert.equal([...html.matchAll(/<h1(?:\s|>)/g)].length, 1, `${route}: rendered H1`);
     assert(html.includes(`<title>${page.title} - Fleet</title>`), `${route}: title`);
@@ -69,15 +89,15 @@ try {
   }
 
   // Rendered pages are cached at the edge, except those that depend on the visitor.
-  const handle = (path, headers) =>
-    handler.fetch(new Request(`https://fleet.extoci.lol${path}`, { headers }));
+  const handle = (path, headers) => handler.fetch(routed(path, headers));
   for (const path of ['/', '/docs/cli', '/index.rsc?__rsc=', '/docs/cli.rsc?__rsc=']) {
     const response = await handle(path);
     assert.equal(response.status, 200, path);
     assert.match(response.headers.get('vercel-cdn-cache-control') ?? '', /^max-age=\d+/, path);
     assert.equal(response.headers.get('cache-control'), 'public, max-age=0, must-revalidate', path);
     const vary = response.headers.get('vary')?.toLowerCase().split(/,\s*/);
-    for (const header of ['accept', 'cookie', 'x-spiceflow-deployment-id']) {
+    assert(!vary?.includes('cookie'), 'Vercel denies Vary: Cookie');
+    for (const header of ['accept', 'x-spiceflow-deployment-id']) {
       assert(vary?.includes(header), `${path}: vary by ${header}`);
     }
     if (path.includes('.rsc')) {
@@ -91,7 +111,6 @@ try {
   const clean = await (await handle(payload)).text();
   for (const name of [
     'accept-language',
-    'authorization',
     'forwarded',
     'origin',
     'referer',
@@ -115,7 +134,18 @@ try {
     await response.body?.cancel();
     return response;
   };
-  await uncached('/', { cookie: 'holocron-banner-dismissed=x' }, 200);
+  for (const path of ['/', '/docs/cli.rsc?__rsc=']) {
+    for (const headers of [
+      { cookie: 'holocron-banner-dismissed=x' },
+      { authorization: 'Bearer test' },
+    ]) {
+      assert.notEqual(routed(path, headers).url, routed(path).url, 'Separate CDN keys');
+      await uncached(path, headers, 200);
+    }
+  }
+  assert.equal(new URL(routed('/?configOverride=preview').url).pathname, '/');
+  await uncached('/?configOverride=preview', {}, 200);
+  await uncached('/?unknown=1', {}, 200);
   await uncached('/this-page-does-not-exist', {}, 404);
   const markdownRedirect = await uncached('/docs/cli', { accept: 'text/markdown' }, 302);
   assert(markdownRedirect.headers.get('location').endsWith('/docs/cli.md'), 'Agent markdown');
