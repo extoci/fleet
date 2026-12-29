@@ -800,6 +800,7 @@ export class Runtime {
       const envFile = path.join(app.directory, ".env.fleet.server");
       const worker = new Worker(new URL("./app-worker.ts", import.meta.url), {
         workerData: {
+          encodedReplies: true,
           module: pathToFileURL(path.join(app.buildDir, "server.mjs")).href,
           database,
           appName: app.name,
@@ -827,6 +828,7 @@ export class Runtime {
             id?: string;
             error?: string;
             encoded?: string;
+            value?: unknown;
           }) => {
             if (app.worker !== worker) return;
             if (message.ready) {
@@ -854,8 +856,9 @@ export class Runtime {
                 clearTimeout(pending.timer);
                 app.pending.delete(message.id);
                 app.lastUsed = Date.now();
-                if (message.encoded === undefined) pending.reject(new Error(message.error));
-                else pending.resolve(message.encoded);
+                if (message.encoded !== undefined) pending.resolve(message.encoded);
+                else if ("value" in message) pending.resolve(JSON.stringify(message.value));
+                else pending.reject(new Error(message.error));
               }
             }
           },

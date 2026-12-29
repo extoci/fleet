@@ -11,6 +11,7 @@ import {
 import { listQuery } from "./kv-range.ts";
 
 interface WorkerInit {
+  encodedReplies?: boolean;
   module: string;
   database: string;
   appName?: string;
@@ -152,7 +153,10 @@ async function run(message: WorkerMessage): Promise<void> {
         ...(emitted.length ? { emitted, depth: event ? event.depth + 1 : 0 } : {}),
       });
     }
-    parentPort?.postMessage({ id, encoded });
+    // A reinstall can replace this file while the previous daemon is still running.
+    parentPort?.postMessage(
+      init.encodedReplies ? { id, encoded } : { id, value: JSON.parse(encoded) },
+    );
   } catch (error) {
     if (transaction) writeDb.exec("ROLLBACK");
     throw error;
