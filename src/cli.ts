@@ -30,6 +30,7 @@ import {
   formatPeerList,
   formatPhoneSetup,
   type PeerComputerItem,
+  type ProxyListItem,
   formatSetup,
   shortenHome,
 } from "./cli-ui.ts";
@@ -42,6 +43,8 @@ import {
   read,
   register,
   registerAlias,
+  registerProxy,
+  revertProxy,
   root,
   secret,
   unregister,
@@ -587,6 +590,44 @@ async function main(): Promise<void> {
     );
     return;
   }
+  if (command === "proxy") {
+    if (args.length !== 2) throw new Error("Usage: fleet proxy NAME PORT|URL");
+    const { previous, ...proxy } = registerProxy(home, args[0], args[1]);
+    const url = `https://${proxy.name}.fleet`;
+    // On another computer, the name has to be free on the gateway as well.
+    let pending = false;
+    if (configuration(home)?.mode === "node") {
+      let result: { registered?: boolean; refusedProxies?: string[] } = {};
+      try {
+        result = await rpc("announce");
+      } catch {
+        pending = true;
+      }
+      if (!pending && !result.refusedProxies) {
+        revertProxy(home, proxy.name, previous);
+        throw new Error(
+          "Your Fleet gateway is too old for services. Run fleet update there first.",
+        );
+      }
+      if (result.refusedProxies?.includes(proxy.name)) {
+        revertProxy(home, proxy.name, previous);
+        throw new Error(`The name ${proxy.name} is already in use in Fleet. Choose another name.`);
+      }
+    }
+    const { reachable } = await import("./proxy.ts");
+    const running = await reachable(proxy.target);
+    const notes = [
+      `Serves ${proxy.target}`,
+      ...(running ? [] : ["Nothing answers there yet. Start the service."]),
+      ...(pending ? ["It opens once this computer reaches your Fleet gateway."] : []),
+    ];
+    out(
+      values.json
+        ? { ...proxy, url, running, ...(pending ? { pending } : {}) }
+        : formatNotice(running && !pending ? "ok" : "info", `Saved ${url}`, notes.join("\n   ")),
+    );
+    return;
+  }
   if (command === "daemon") {
     const { start } = await import("./server.ts");
     const daemon = await start(
@@ -784,7 +825,7 @@ async function main(): Promise<void> {
     return;
   }
   if (command === "list") {
-    const apps = await rpc<AppListItem[]>("list");
+    const apps = await rpc<Array<AppListItem | ProxyListItem>>("list");
     out(values.json ? apps : formatAppList(apps));
     return;
   }
@@ -830,7 +871,10 @@ async function main(): Promise<void> {
   }
   if (command === "inspect") {
     if (!args[0]) throw new Error("Usage: fleet inspect NAME [--wait]");
-    const full = await rpc<AppListItem>("inspect", { app: args[0], wait: values.wait === true });
+    const full = await rpc<AppListItem | ProxyListItem>("inspect", {
+      app: args[0],
+      wait: values.wait === true,
+    });
     out(values.json ? full : formatInspect(full));
     return;
   }
@@ -1107,8 +1151,17 @@ async function main(): Promise<void> {
     return;
   }
   if (command === "unregister") {
-    if (unregister(home, args[0]) === "alias") {
+    const removed = unregister(home, args[0]);
+    if (removed === "alias") {
       out(values.json ? "Alias removed." : formatNotice("ok", `Removed alias ${args[0]}.`));
+      return;
+    }
+    if (removed === "proxy") {
+      out(
+        values.json
+          ? "Service route removed. The service keeps running."
+          : formatNotice("ok", `Removed ${args[0]}.`, "The service itself keeps running."),
+      );
       return;
     }
     out(
@@ -1127,7 +1180,9 @@ async function main(): Promise<void> {
         !config?.dnsName && config?.addresses?.length === 1 && config.addresses[0] === "127.0.0.1";
       daemon = {
         ok: true,
-        apps: (await rpc<unknown[]>("list", undefined, config)).length,
+        apps: (await rpc<Array<{ proxy?: boolean }>>("list", undefined, config)).filter(
+          (item) => !item.proxy,
+        ).length,
       };
     } catch (e) {
       daemon = { ok: false, error: e instanceof Error ? e.message : String(e) };

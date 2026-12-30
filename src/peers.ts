@@ -1,17 +1,21 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, OutgoingHttpHeaders } from "node:http";
 import https from "node:https";
 import net from "node:net";
 import path from "node:path";
+import tls from "node:tls";
 import { operationKinds } from "./app-definition.ts";
 import { sameSecret } from "./gate.ts";
+import { proxyNameHeader, proxyOriginHeader, proxyTokenHeader } from "./proxy.ts";
 import type { Runtime } from "./runtime.ts";
 import {
   type FleetConfig,
   type HeadMetadata,
   headMetadata,
+  proxyOwner,
   read,
   readAliases,
+  readProxies,
   readShared,
   secret,
   validateName,
@@ -107,9 +111,21 @@ export interface PeerAppRecord {
   dataVersion: number;
 }
 
+export interface PeerProxyRecord {
+  name: string;
+  up: boolean;
+}
+
+export interface PeerProxyView extends PeerProxyRecord {
+  peer: string;
+  online: boolean;
+}
+
 export interface PeerRecord extends PeerTarget {
   id: string;
   apps: PeerAppRecord[];
+  /** Missing from computers on an older Fleet. */
+  proxies?: PeerProxyRecord[];
   seen: number;
 }
 
@@ -126,6 +142,7 @@ export interface PeerComputerView {
     running: boolean;
     error: string | null;
   }>;
+  proxies: PeerProxyRecord[];
 }
 
 export interface PeerAppView extends PeerAppRecord {
@@ -217,6 +234,17 @@ export function peerRequest(
   });
 }
 
+/** GET requests can share the connections above. A lost body cannot be sent again. */
+export const peerAgent = (method: string | undefined) =>
+  method === "GET" || method === "HEAD" ? agent : false;
+
+export const connectPeer = (options: {
+  host: string;
+  port: number;
+  servername: string;
+  ca: string;
+}): tls.TLSSocket => tls.connect(options);
+
 export class Peers {
   home: string;
   runtime: Runtime;
@@ -262,6 +290,7 @@ export class Peers {
         running: app.running,
         error: app.error,
       })),
+      proxies: peer.proxies ?? [],
     }));
   }
 
@@ -293,6 +322,38 @@ export class Peers {
 
   find(name: string): PeerAppView | undefined {
     return this.list().find((app) => app.name === name);
+  }
+
+  proxies(): PeerProxyView[] {
+    return this.all().flatMap((peer) =>
+      (peer.proxies ?? []).map((proxy) => ({
+        ...proxy,
+        peer: peer.id,
+        online: Date.now() - peer.seen < 15_000,
+      })),
+    );
+  }
+
+  /** Where the gateway sends a browser's request for a service on another computer. */
+  proxyRoute(proxy: PeerProxyView, headers: OutgoingHttpHeaders, publicOrigin: string) {
+    const peer = this.all().find((p) => p.id === proxy.peer);
+    if (!peer) throw new Error("The service's computer was removed.");
+    return {
+      options: {
+        protocol: "https:",
+        host: peer.address,
+        port: peer.port,
+        servername: "gate.fleet",
+        ca: peer.ca,
+      },
+      headers: {
+        ...headers,
+        host: "gate.fleet",
+        [proxyTokenHeader]: peer.token,
+        [proxyNameHeader]: proxy.name,
+        [proxyOriginHeader]: publicOrigin,
+      } as OutgoingHttpHeaders,
+    };
   }
 
   invite(config: Pick<FleetConfig, "addresses" | "httpsPort">, ca: string): PeerInvite {
@@ -590,6 +651,7 @@ export class Peers {
         ...this.runtime.list().map((a) => a.name),
         ...peers.filter((p) => p.id !== peerId).flatMap((p) => p.apps.map((a) => a.name)),
         ...readAliases(this.home).map((alias) => alias.name),
+        ...readProxies(this.home).map((proxy) => proxy.name),
       ]);
       for (const app of apps) {
         if (occupied.has(app.name)) {
@@ -604,6 +666,13 @@ export class Peers {
         token: peerToken,
       };
       await peerRequest(target, "probe");
+      const announced = (Array.isArray(info.proxies) ? info.proxies.slice(0, 256) : []).map(
+        (proxy: Record<string, unknown>) => ({
+          name: validateName(String(proxy?.name || "")),
+          up: proxy?.up === true,
+        }),
+      );
+      const refusedProxies: string[] = [];
       withStateLock(this.home, () => {
         const latest = read<PeerRecord[]>(path.join(this.home, "peers.json"), []);
         const namesFile = path.join(this.home, "names.json");
@@ -612,6 +681,10 @@ export class Peers {
           ...this.runtime.list().map((a) => a.name),
           ...latest.filter((p) => p.id !== peerId).flatMap((p) => p.apps.map((a) => a.name)),
           ...readAliases(this.home).map((alias) => alias.name),
+          ...readProxies(this.home).map((proxy) => proxy.name),
+          ...latest
+            .filter((p) => p.id !== peerId)
+            .flatMap((p) => (p.proxies ?? []).map((proxy) => proxy.name)),
         ]);
         for (const app of apps) {
           if (
@@ -622,11 +695,22 @@ export class Peers {
             throw new Error(`The name ${app.name} is unavailable. Choose another app name.`);
           }
           names[app.name] = app.id;
+          occupiedNow.add(app.name);
         }
+        // One taken name must not take the computer's apps offline with it.
+        const proxies = announced.filter(({ name }) => {
+          if (occupiedNow.has(name) || (names[name] && names[name] !== proxyOwner)) {
+            refusedProxies.push(name);
+            return false;
+          }
+          occupiedNow.add(name);
+          names[name] = proxyOwner;
+          return true;
+        });
         write(namesFile, names);
         write(path.join(this.home, "peers.json"), [
           ...latest.filter((p) => p.id !== peerId),
-          { id: peerId, ...target, apps, seen: Date.now() },
+          { id: peerId, ...target, apps, proxies, seen: Date.now() },
         ]);
       });
       if (inviteKey) {
@@ -643,7 +727,7 @@ export class Peers {
           for (const listener of this.changeListeners) listener(app);
         }
       }
-      return { registered: true };
+      return { registered: true, refusedProxies };
     } finally {
       if (inviteKey) this.pending.delete(inviteKey);
     }

@@ -29,6 +29,16 @@ export interface AppListItem {
   jobsState?: Record<string, unknown>;
 }
 
+export interface ProxyListItem {
+  name: string;
+  url: string;
+  proxy: true;
+  target?: string;
+  running: boolean;
+  peer?: string;
+  online?: boolean;
+}
+
 export interface EventsStatusItem {
   subscriptions: Array<{ pattern: string; app: string; peer?: string }>;
   pending: Array<{
@@ -69,6 +79,7 @@ export interface PeerComputerItem {
     running: boolean;
     error: string | null;
   }>;
+  proxies?: Array<{ name: string; up: boolean }>;
 }
 
 export interface GateSessionItem {
@@ -304,7 +315,7 @@ const HELP_GROUPS: HelpGroup[] = [
       ["fleet init [directory] [--service]", "Create and register an app or headless service"],
       ["fleet agent [--install]", "Print or install coding agent instructions"],
       ["fleet list [--json]", "List apps and runtime state"],
-      ["fleet open [NAME]", "Open an app or alias through Gate"],
+      ["fleet open [NAME]", "Open an app, service, or alias through Gate"],
       ["fleet rollback NAME", "Run the previous build until the next edit"],
       ["fleet inspect NAME [--wait]", "Inspect operations, jobs, events, and build state"],
       ["fleet logs NAME [-n LINES] [-f]", "Read or follow an app log"],
@@ -313,8 +324,9 @@ const HELP_GROUPS: HelpGroup[] = [
       ["fleet call APP queries|mutations|jobs OP [JSON]", "Run an operation as the owner"],
       ["fleet emit TOPIC [JSON]", "Publish an event to subscribed apps and services"],
       ["fleet events [--json]", "List event subscriptions, retries, and history"],
+      ["fleet proxy NAME PORT|URL", "Serve an existing web service at a .fleet name"],
       ["fleet alias NAME URL", "Redirect a .fleet name to a URL"],
-      ["fleet unregister NAME", "Remove an app route or alias"],
+      ["fleet unregister NAME", "Remove an app route, service, or alias"],
     ],
   },
   {
@@ -396,24 +408,39 @@ function appStatusBadge(app: AppListItem, s: ReturnType<typeof makeStyle>): stri
   return s.dim("○ idle");
 }
 
-export function formatAppList(apps: AppListItem[], opts: UiOptions = {}): string {
+function proxyStatusBadge(proxy: ProxyListItem, s: ReturnType<typeof makeStyle>): string {
+  if (proxy.online === false) return s.warn("◇ offline");
+  return proxy.running ? s.ok("● running") : s.warn("◇ not running");
+}
+
+export function formatAppList(
+  items: Array<AppListItem | ProxyListItem>,
+  opts: UiOptions = {},
+): string {
   const color = opts.color ?? supportsColor();
   const s = makeStyle(color);
+  const apps = items.filter((item): item is AppListItem => !("proxy" in item));
+  const proxies = items.filter((item): item is ProxyListItem => "proxy" in item);
   const runningCount = apps.filter((a) => a.running).length;
   const summary =
     apps.length === 0
       ? "0 apps"
       : `${apps.length} ${apps.length === 1 ? "app" : "apps"} · ${runningCount} running`;
+  const services = proxies.length
+    ? ` · ${proxies.length} ${proxies.length === 1 ? "service" : "services"}`
+    : "";
 
-  const lines: string[] = [brandHeader(summary, { color }), ""];
+  const lines: string[] = [brandHeader(summary + services, { color }), ""];
 
-  if (apps.length === 0) {
+  if (items.length === 0) {
     lines.push(`  ${s.muted("No apps registered yet.")}`);
     lines.push(`  ${s.dim("Create one with")} ${s.violet("fleet init notes")}${s.dim(".")}`);
     return lines.join("\n");
   }
 
-  const rows = apps.map((app) => ({
+  const rows: Array<
+    Record<"name" | "state" | "url" | "rev" | "dir", string> & { error?: string | null }
+  > = apps.map((app) => ({
     name: s.bold(app.name),
     state: appStatusBadge(app, s),
     url: s.violet(`https://${app.name}.fleet`),
@@ -421,6 +448,15 @@ export function formatAppList(apps: AppListItem[], opts: UiOptions = {}): string
     dir: app.peer ? s.muted(`peer · ${app.peer.slice(0, 8)}`) : s.muted(shortenHome(app.directory)),
     error: app.error,
   }));
+  for (const proxy of proxies) {
+    rows.push({
+      name: s.bold(proxy.name),
+      state: proxyStatusBadge(proxy, s),
+      url: s.violet(proxy.url),
+      rev: s.dim("—"),
+      dir: s.muted(proxy.peer ? `peer · ${proxy.peer.slice(0, 8)}` : (proxy.target ?? "")),
+    });
+  }
 
   const nameW = Math.max(8, ...rows.map((r) => visibleLength(r.name))) + 2;
   const stateW = Math.max(10, ...rows.map((r) => visibleLength(r.state))) + 2;
@@ -452,12 +488,19 @@ function formatEvery(seconds?: number): string {
   return `every ${seconds}s`;
 }
 
-export function formatInspect(app: AppListItem, opts: UiOptions = {}): string {
+export function formatInspect(app: AppListItem | ProxyListItem, opts: UiOptions = {}): string {
   const color = opts.color ?? supportsColor();
   const s = makeStyle(color);
   const lines: string[] = [brandHeader(`inspect · ${app.name}`, { color }), ""];
 
   const kv = (label: string, value: string) => `  ${padRight(s.dim(label), 13)}${value}`;
+  if ("proxy" in app) {
+    lines.push(kv("State", proxyStatusBadge(app, s)));
+    lines.push(kv("URL", s.violet(app.url)));
+    if (app.target) lines.push(kv("Service", s.text(app.target)));
+    if (app.peer) lines.push(kv("Peer", s.muted(app.peer)));
+    return lines.join("\n");
+  }
   lines.push(kv("State", appStatusBadge(app, s)));
   lines.push(kv("URL", s.violet(app.url || `https://${app.name}.fleet`)));
   lines.push(kv("Directory", s.text(shortenHome(app.directory))));
@@ -747,7 +790,7 @@ export function formatPeerList(peers: PeerComputerItem[], opts: UiOptions = {}):
   for (const peer of peers) {
     const state = peer.online ? s.ok("online") : s.dim("offline");
     lines.push(`  ${s.text(peer.id)}  ${state}  ${s.dim(`${peer.address}:${peer.port}`)}`);
-    if (!peer.apps.length) {
+    if (!peer.apps.length && !peer.proxies?.length) {
       lines.push(`    ${s.dim("no apps")}`);
       continue;
     }
@@ -755,6 +798,10 @@ export function formatPeerList(peers: PeerComputerItem[], opts: UiOptions = {}):
       const appState = app.error ? s.err("error") : app.running ? s.ok("running") : s.dim("idle");
       const revision = app.revision ? s.dim(app.revision.slice(0, 8)) : s.dim("not built");
       lines.push(`    ${s.text(app.name)}  ${appState}  ${revision}`);
+    }
+    for (const proxy of peer.proxies ?? []) {
+      const state = proxy.up ? s.ok("running") : s.warn("not running");
+      lines.push(`    ${s.text(proxy.name)}  ${state}  ${s.dim("service")}`);
     }
   }
   return lines.join("\n");

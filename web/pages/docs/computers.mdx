@@ -9,7 +9,7 @@ One computer acts as your Fleet **gateway** for DNS, HTTPS, and Gate sign-in. Yo
 
 Apps and their SQLite databases stay on the computer where you created them.
 
-If the other computer already runs a web service, give it a `.fleet` shortcut with [`fleet alias`](/docs/cli#redirecting-to-an-existing-service). The shortcut redirects the browser to the service. Only the gateway needs to run Fleet.
+If the other computer already runs a web service, join it and run [`fleet proxy`](/docs/cli#serving-an-existing-service) there to open the service at a `.fleet` name. If you do not want Fleet on that computer, run `fleet proxy NAME HOST:PORT` on the gateway instead. The gateway then needs to reach that address, and the connection to it is only encrypted if the address uses HTTPS or Tailscale.
 
 ## Before you join
 
@@ -69,6 +69,7 @@ fleet init another-app
 ## Where to run commands
 
 - **On the gateway**: `fleet open`, `fleet alias`, `fleet gate`, `fleet phone`, `fleet invite`, and `fleet approve`.
+- **On the computer that runs the service**: `fleet proxy`.
 - **On the app's checkout computer**: `fleet join`, `fleet init`, `fleet inspect`, `fleet logs`, `fleet call`, `fleet backup`, and `fleet restore`.
 
 ```sh
