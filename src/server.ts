@@ -4,7 +4,7 @@ import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type net from "node:net";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { type Duplex, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tls, { type TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,7 @@ import {
   phoneConnectedPage,
   phoneSetupPage,
   setupLinkPage,
+  serviceDownPage,
   servicePage,
   unavailablePage,
   wakePage,
@@ -44,10 +45,43 @@ import {
   trustNoun,
   trustPage,
 } from "./trust-pages.ts";
-import { caFingerprint, type PeerAppView, Peers, peerRequest } from "./peers.ts";
+import {
+  caFingerprint,
+  connectPeer,
+  type PeerAppView,
+  type PeerProxyView,
+  Peers,
+  peerAgent,
+  peerRequest,
+} from "./peers.ts";
 import { turnOffPhoneRoute } from "./platform.ts";
+import {
+  browserHeaders,
+  connectTarget,
+  pipeRequest,
+  pipeUpgrade,
+  ProxyHealth,
+  proxyDownHeader,
+  proxyNameHeader,
+  proxyOriginHeader,
+  proxyTokenHeader,
+  ProxyUnreachable,
+  refuseUpgrade,
+  targetOptions,
+  toBrowser,
+  toTarget,
+} from "./proxy.ts";
 import { type AppSummary, type LocalAppState, Runtime } from "./runtime.ts";
-import { acquire, type FleetConfig, hostname, read, readAliases, write } from "./state.ts";
+import {
+  acquire,
+  type FleetConfig,
+  type FleetProxy,
+  hostname,
+  read,
+  readAliases,
+  readProxies,
+  write,
+} from "./state.ts";
 
 class BodyLimitError extends Error {}
 
@@ -346,12 +380,21 @@ export function createTlsHttpServer(
   handler: (request: IncomingMessage, response: ServerResponse) => void,
   timeouts: { requestTimeout?: number; headersTimeout?: number; keepAliveTimeout?: number } = {},
   maxIdle = 256,
+  upgrade?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
 ) {
   const sockets = new Set<net.Socket>();
   const httpServer = http.createServer((request, response) => {
     if (sockets.size > maxIdle) response.setHeader("Connection", "close");
     handler(request, response);
   });
+  if (upgrade) {
+    httpServer.on("upgrade", (request, socket, head) => {
+      socket.on("error", () => {
+        // Ignore client disconnects.
+      });
+      upgrade(request, socket, head);
+    });
+  }
   if (timeouts.requestTimeout !== undefined) httpServer.requestTimeout = timeouts.requestTimeout;
   if (timeouts.headersTimeout !== undefined) httpServer.headersTimeout = timeouts.headersTimeout;
   if (timeouts.keepAliveTimeout !== undefined) {
@@ -407,6 +450,25 @@ function isPeerApp(app: LocalAppState | PeerAppView): app is PeerAppView {
   return Boolean(app.peer);
 }
 
+interface ProxyItem {
+  name: string;
+  /** Known only on the service's own computer. */
+  target?: string;
+  up: boolean;
+  peer?: string;
+  online?: boolean;
+}
+
+const proxyView = ({ name, target, up, peer, online }: ProxyItem) => ({
+  name,
+  url: `https://${name}.fleet`,
+  proxy: true,
+  target,
+  running: up,
+  peer,
+  online,
+});
+
 export async function start(home: string, options: StartOptions = {}) {
   const unlock = acquire(home);
   const config = read<FleetConfig | null>(path.join(home, "config.json"), null);
@@ -434,7 +496,175 @@ export async function start(home: string, options: StartOptions = {}) {
   };
   const aliases = () => readAliases(home, { shared: true });
   const aliasFor = (name: string) => aliases().find((alias) => alias.name === name);
-  const routeExists = (name: string) => Boolean(aliasFor(name) || appFor(name));
+  const proxies = () => readProxies(home, { shared: true });
+  const proxyFor = (name: string): FleetProxy | PeerProxyView | undefined =>
+    proxies().find((proxy) => proxy.name === name) ||
+    peers.proxies().find((proxy) => proxy.name === name);
+  const health = new ProxyHealth();
+  const proxyList = async (): Promise<ProxyItem[]> => [
+    ...(await health.states(proxies())).map(({ name, target, up }) => ({ name, target, up })),
+    ...peers.proxies().map(({ name, up, peer, online }) => ({
+      name,
+      up: up && online,
+      peer,
+      online,
+    })),
+  ];
+  const routeExists = (name: string) => Boolean(aliasFor(name) || proxyFor(name) || appFor(name));
+
+  // Films, live events, and WebSockets can stay open for hours. End them when
+  // their browser is signed out.
+  const openStreams = new Set<{ request: IncomingMessage; host: string; end: () => void }>();
+  let streamTimer: ReturnType<typeof setInterval> | undefined;
+  function endWithSession(request: IncomingMessage, host: string, stream: Duplex | ServerResponse) {
+    const entry = { request, host, end: () => stream.destroy() };
+    openStreams.add(entry);
+    streamTimer ??= setInterval(() => {
+      for (const open of openStreams) if (!gate.authorized(open.request, open.host)) open.end();
+    }, 2000);
+    stream.once("close", () => {
+      openStreams.delete(entry);
+      if (openStreams.size) return;
+      clearInterval(streamTimer);
+      streamTimer = undefined;
+    });
+  }
+
+  async function serveProxy(
+    proxy: FleetProxy | PeerProxyView,
+    request: IncomingMessage,
+    response: ServerResponse,
+    host: string,
+  ): Promise<void> {
+    const publicOrigin = `https://${request.headers.host}`;
+    const headers = browserHeaders(request);
+    endWithSession(request, host, response);
+    try {
+      if ("target" in proxy) {
+        await pipeRequest(
+          request,
+          response,
+          {
+            ...targetOptions(proxy.target),
+            headers: toTarget(headers, proxy.target, publicOrigin),
+          },
+          (incoming) => toBrowser(incoming.headers, proxy.target, publicOrigin),
+        );
+      } else {
+        const route = peers.proxyRoute(proxy, headers, publicOrigin);
+        const agent = peerAgent(request.method);
+        const send = (via: typeof agent) =>
+          pipeRequest(
+            request,
+            response,
+            { ...route.options, headers: route.headers, agent: via },
+            (incoming) =>
+              incoming.headers[proxyDownHeader]
+                ? null
+                : // The service's computer has already adapted these headers.
+                  toBrowser(incoming.headers, publicOrigin, publicOrigin),
+          );
+        try {
+          await send(agent);
+        } catch (error) {
+          // A kept connection can close just as it is used again.
+          const { code } = ((error as Error).cause ?? {}) as NodeJS.ErrnoException;
+          if (!agent || code !== "ECONNRESET" || response.destroyed) throw error;
+          await send(false);
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof ProxyUnreachable)) throw error;
+      if (request.headers.accept?.includes("text/html")) {
+        send(response, 502, serviceDownPage(proxy.name, originFor("gate")));
+      } else json(response, 502, { error: `${proxy.name} is not running.` });
+    }
+  }
+
+  function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    try {
+      const host = hostname(request.headers.host);
+      const servername = (request.socket as TLSSocket).servername;
+      const proxy =
+        host.endsWith(".fleet") &&
+        typeof servername === "string" &&
+        host === servername.toLowerCase() &&
+        !aliasFor(host.slice(0, -6))
+          ? proxyFor(host.slice(0, -6))
+          : undefined;
+      if (!proxy || !request.url?.startsWith("/") || request.url.startsWith("/__fleet/")) {
+        refuseUpgrade(socket, "404 Not Found");
+        return;
+      }
+      const publicOrigin = `https://${request.headers.host}`;
+      // Browsers send cookies with a WebSocket that another website opens.
+      if (request.headers.origin !== publicOrigin) {
+        refuseUpgrade(socket, "403 Forbidden");
+        return;
+      }
+      if (!gate.authorized(request, host)) {
+        refuseUpgrade(socket, "401 Unauthorized");
+        return;
+      }
+      if ("online" in proxy && !proxy.online) {
+        refuseUpgrade(socket, "502 Bad Gateway");
+        return;
+      }
+      const headers = browserHeaders(request);
+      endWithSession(request, host, socket);
+      if ("target" in proxy) {
+        pipeUpgrade(
+          request,
+          socket,
+          head,
+          connectTarget(proxy.target),
+          toTarget(headers, proxy.target, publicOrigin),
+        );
+      } else {
+        const route = peers.proxyRoute(proxy, headers, publicOrigin);
+        pipeUpgrade(request, socket, head, connectPeer(route.options), route.headers);
+      }
+    } catch (error) {
+      runtime.log("daemon", error instanceof Error ? error.message : String(error));
+      refuseUpgrade(socket, "500 Internal Server Error");
+    }
+  }
+
+  // Requests the gateway passes on for a service on this computer.
+  function nodeProxy(request: IncomingMessage) {
+    if (!sameSecret(request.headers[proxyTokenHeader], config!.nodeToken)) return undefined;
+    const name = request.headers[proxyNameHeader];
+    const publicOrigin = String(request.headers[proxyOriginHeader] ?? "");
+    const proxy = proxies().find((item) => item.name === name);
+    if (!proxy) return undefined;
+    return {
+      proxy,
+      publicOrigin,
+      headers: toTarget(browserHeaders(request), proxy.target, publicOrigin),
+    };
+  }
+
+  async function serveNodeProxy(request: IncomingMessage, response: ServerResponse) {
+    const down = () =>
+      send(response, 502, "The service is not running.", "text/plain", { [proxyDownHeader]: "1" });
+    const route = nodeProxy(request);
+    if (!route) {
+      down();
+      return;
+    }
+    const { proxy, publicOrigin, headers } = route;
+    try {
+      await pipeRequest(
+        request,
+        response,
+        { ...targetOptions(proxy.target), headers },
+        (incoming) => toBrowser(incoming.headers, proxy.target, publicOrigin),
+      );
+    } catch (error) {
+      if (!(error instanceof ProxyUnreachable)) throw error;
+      down();
+    }
+  }
 
   async function forwardEventToPeers(
     event: EventMeta,
@@ -505,6 +735,7 @@ export async function start(home: string, options: StartOptions = {}) {
 
   let announceTimer: ReturnType<typeof setInterval> | undefined;
   let announcing = false;
+  let announceNow: (() => Promise<{ registered?: boolean; refusedProxies?: string[] }>) | undefined;
   const contexts = new Map<string, { context: tls.SecureContext; expires: number }>();
   const servers: ClosableServer[] = [];
   const dnsServers: DnsServer[] = [];
@@ -576,8 +807,9 @@ export async function start(home: string, options: StartOptions = {}) {
       const isGate = host === "gate.fleet";
       const name = host.slice(0, -6);
       const alias = isGate ? undefined : aliasFor(name);
-      const app = isGate || alias ? undefined : appFor(name);
-      if (!isGate && !app && !alias) {
+      const proxy = isGate || alias ? undefined : proxyFor(name);
+      const app = isGate || alias || proxy ? undefined : appFor(name);
+      if (!isGate && !app && !alias && !proxy) {
         send(response, 421, "Unknown Fleet app.", "text/plain");
         return;
       }
@@ -724,16 +956,21 @@ export async function start(home: string, options: StartOptions = {}) {
         return;
       }
       const isClientError = Boolean(app && url.pathname === clientErrorRoute);
-      const destination = alias ? "" : url.searchParams.get("app") || "";
+      const destination = alias || proxy ? "" : url.searchParams.get("app") || "";
       const validDestination =
         !destination || (isGate ? routeExists(destination) : appFor(destination));
       if (!validDestination) {
         send(response, 404, "Unknown app.", "text/plain");
         return;
       }
+      // A form on a page with a no-referrer policy sends "null", so for a service
+      // the browser's own statement that nobody else sent it counts too.
+      const sameOrigin =
+        request.headers.origin === `https://${request.headers.host}` ||
+        (proxy !== undefined && request.headers["sec-fetch-site"] === "same-origin");
       if (
-        request.method === "POST" &&
-        request.headers.origin !== `https://${request.headers.host}`
+        !sameOrigin &&
+        (proxy ? !["GET", "HEAD"].includes(request.method ?? "") : request.method === "POST")
       ) {
         json(response, 403, { error: "The request origin does not match this app." });
         return;
@@ -853,6 +1090,11 @@ export async function start(home: string, options: StartOptions = {}) {
           json(response, 401, { error: "Sign in through Fleet Gate." });
           return;
         }
+        // Following a redirect to Gate would fail a page's own requests in a way it cannot read.
+        if (proxy && !isPageNavigation(request)) {
+          json(response, 401, { error: "Sign in through Fleet Gate." });
+          return;
+        }
         const nextPath = isGate ? safeGateNext(`${url.pathname}${url.search}`) : "";
         const loginTarget = nextPath
           ? `${originFor("gate")}/__fleet/login?next=${encodeURIComponent(nextPath)}`
@@ -879,6 +1121,18 @@ export async function start(home: string, options: StartOptions = {}) {
           `${originFor("gate")}/__fleet/login`,
           "__Host-fleet=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
         );
+        return;
+      }
+      if (proxy) {
+        if (url.pathname.startsWith("/__fleet/") || !request.url?.startsWith("/")) {
+          send(response, 404, "Unknown Fleet route.", "text/plain");
+          return;
+        }
+        if ("online" in proxy && !proxy.online) {
+          send(response, 503, offlinePage(proxy.name, originFor("gate")));
+          return;
+        }
+        await serveProxy(proxy, request, response, host);
         return;
       }
       if (isGate) {
@@ -1035,6 +1289,9 @@ export async function start(home: string, options: StartOptions = {}) {
           peer: "peer" in a ? a.peer : undefined,
           online: "online" in a ? a.online : undefined,
         }));
+        for (const { name, up, peer, online } of await proxyList()) {
+          apps.push({ name, url: originFor(name), running: up, up, peer, online });
+        }
         for (const alias of aliases()) {
           apps.push({ name: alias.name, url: originFor(alias.name), running: false, alias: true });
         }
@@ -1513,7 +1770,11 @@ export async function start(home: string, options: StartOptions = {}) {
         args?: Record<string, unknown>;
       };
       if (method === "list") {
-        json(response, 200, appList());
+        json(response, 200, [...appList(), ...(await proxyList()).map(proxyView)]);
+        return;
+      }
+      if (method === "announce") {
+        json(response, 200, announceNow ? await announceNow() : {});
         return;
       }
       if (method === "invite") {
@@ -1557,7 +1818,7 @@ export async function start(home: string, options: StartOptions = {}) {
       if (method === "browser") {
         const appName = typeof args.app === "string" ? args.app : "";
         if (appName && !routeExists(appName)) {
-          json(response, 404, { error: "Unknown app or alias." });
+          json(response, 404, { error: "Unknown app, service, or alias." });
           return;
         }
         json(response, 200, {
@@ -1602,6 +1863,22 @@ export async function start(home: string, options: StartOptions = {}) {
         return;
       }
       if (method === "doctor") {
+        const service = (await proxyList()).find((item) => item.name === args.app);
+        if (service) {
+          json(response, 200, [
+            service.up
+              ? { check: "service", ok: true, detail: service.target ?? "on another computer" }
+              : {
+                  check: "service",
+                  ok: false,
+                  error:
+                    service.online === false
+                      ? "Its computer is offline."
+                      : `Nothing answers at ${service.target ?? "its address"}. Start the service.`,
+                },
+          ]);
+          return;
+        }
         const app = appFor(String(args.app || ""));
         if (!app) {
           json(response, 404, { error: "Unknown app." });
@@ -1615,6 +1892,11 @@ export async function start(home: string, options: StartOptions = {}) {
         return;
       }
       if (method === "inspect") {
+        const service = (await proxyList()).find((item) => item.name === args.app);
+        if (service) {
+          json(response, 200, proxyView(service));
+          return;
+        }
         const app = appFor(String(args.app || ""));
         if (!app) {
           json(response, 404, { error: "Unknown app." });
@@ -1719,6 +2001,7 @@ export async function start(home: string, options: StartOptions = {}) {
     closed = true;
     for (const client of eventClients) client.end();
     if (announceTimer) clearInterval(announceTimer);
+    if (streamTimer) clearInterval(streamTimer);
     await runtime.close();
     await Promise.all([...servers.map((s) => s.close()), ...dnsServers.map((s) => s.close())]);
     fs.rmSync(path.join(home, "running.json"), { force: true });
@@ -1752,6 +2035,8 @@ export async function start(home: string, options: StartOptions = {}) {
         // The 5 second default makes a tap after a short pause wait for a new
         // TCP and TLS handshake. Browsers keep idle connections for minutes.
         { requestTimeout: 20_000, headersTimeout: 10_000, keepAliveTimeout: 300_000 },
+        undefined,
+        upgrade,
       );
       servers.push(wrapped);
       const bound = await listenNet(wrapped.server, options.httpsPort ?? httpsPort, host);
@@ -1768,6 +2053,8 @@ export async function start(home: string, options: StartOptions = {}) {
                 trustCheckHost,
                 ...appList().map((app) => `${app.name}.fleet`),
                 ...aliases().map((alias) => `${alias.name}.fleet`),
+                ...proxies().map((proxy) => `${proxy.name}.fleet`),
+                ...peers.proxies().map((proxy) => `${proxy.name}.fleet`),
               ]),
           }),
         );
@@ -1799,6 +2086,10 @@ export async function start(home: string, options: StartOptions = {}) {
         (request, response) => {
           void (async () => {
             try {
+              if (request.headers[proxyNameHeader] !== undefined) {
+                await serveNodeProxy(request, response);
+                return;
+              }
               if (
                 request.method !== "POST" ||
                 request.url !== "/node" ||
@@ -1946,6 +2237,15 @@ export async function start(home: string, options: StartOptions = {}) {
             }
           })();
         },
+        {},
+        undefined,
+        (request, socket, head) => {
+          const route = nodeProxy(request);
+          if (!route) refuseUpgrade(socket, "502 Bad Gateway");
+          else {
+            pipeUpgrade(request, socket, head, connectTarget(route.proxy.target), route.headers);
+          }
+        },
       );
       servers.push(node);
       const nodeHost = config.addresses.find((a) => a.includes(".")) || "127.0.0.1";
@@ -1954,6 +2254,33 @@ export async function start(home: string, options: StartOptions = {}) {
         options.nodePort ?? config.nodePort ?? 42174,
         nodeHost,
       );
+      const registerWithGateway = async () => {
+        const services = await health.states(proxies(), 5000);
+        const result = (await peerRequest(
+          {
+            ...gateway,
+            token: gateway.joinToken || config.nodeToken || "",
+            route: "/__fleet/peers/register",
+          },
+          "register",
+          {
+            id: config.nodeId,
+            address: nodeHost,
+            port: nodePort,
+            ca: authority(home).pem,
+            token: config.nodeToken,
+            apps: runtime.list(),
+            proxies: services.map(({ name, up }) => ({ name, up })),
+          },
+        )) as { registered?: boolean; refusedProxies?: string[] };
+        if (gateway.joinToken) {
+          delete gateway.joinToken;
+          write(path.join(home, "config.json"), config);
+        }
+        return result;
+      };
+      announceNow = registerWithGateway;
+      let lastRefusal = "";
       let announceAgain = false;
       const announce = async () => {
         if (closed) return;
@@ -1963,26 +2290,12 @@ export async function start(home: string, options: StartOptions = {}) {
         }
         announcing = true;
         try {
-          await peerRequest(
-            {
-              ...gateway,
-              token: gateway.joinToken || config.nodeToken || "",
-              route: "/__fleet/peers/register",
-            },
-            "register",
-            {
-              id: config.nodeId,
-              address: nodeHost,
-              port: nodePort,
-              ca: authority(home).pem,
-              token: config.nodeToken,
-              apps: runtime.list(),
-            },
-          );
-          if (gateway.joinToken) {
-            delete gateway.joinToken;
-            write(path.join(home, "config.json"), config);
+          const { refusedProxies = [] } = await registerWithGateway();
+          const refusal = refusedProxies.join(", ");
+          if (refusal && refusal !== lastRefusal) {
+            runtime.log("daemon", `The gateway already uses these service names: ${refusal}`);
           }
+          lastRefusal = refusal;
         } catch (error) {
           runtime.log(
             "daemon",

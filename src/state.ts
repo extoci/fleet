@@ -32,6 +32,12 @@ export interface FleetAlias {
   target: string;
 }
 
+export interface FleetProxy {
+  name: string;
+  /** The service's origin, without a trailing slash. */
+  target: string;
+}
+
 export interface GatewayConfig {
   address: string;
   port: number;
@@ -188,11 +194,14 @@ export function registerAlias(home: string, name: string, destination: string): 
   return withStateLock(home, () => {
     const names = read<Record<string, string>>(path.join(home, "names.json"), {});
     const apps = read<RegisteredApp[]>(path.join(home, "apps.json"), []);
-    const peers = read<Array<{ apps: Array<{ name: string }> }>>(path.join(home, "peers.json"), []);
+    if (readProxies(home).some((proxy) => proxy.name === name) || peerProxyNames(home).has(name)) {
+      throw new Error(`${name} is a proxied service. Run fleet unregister ${name} first.`);
+    }
+    // A redirect runs nothing on the name's origin, so it may follow a removed proxy.
     if (
-      Object.hasOwn(names, name) ||
+      (Object.hasOwn(names, name) && names[name] !== proxyOwner) ||
       apps.some((app) => app.name === name) ||
-      peers.some((peer) => peer.apps.some((app) => app.name === name))
+      peerAppNames(home).has(name)
     ) {
       throw new Error(`${name} belongs to a Fleet app. Choose another alias name.`);
     }
@@ -206,7 +215,96 @@ export function registerAlias(home: string, name: string, destination: string): 
   });
 }
 
-export function unregister(home: string, name: string): "app" | "alias" {
+interface PeerNames {
+  apps: Array<{ name: string }>;
+  proxies?: Array<{ name: string }>;
+}
+
+const readPeerNames = (home: string) => read<PeerNames[]>(path.join(home, "peers.json"), []);
+const peerAppNames = (home: string) =>
+  new Set(readPeerNames(home).flatMap((peer) => peer.apps.map((app) => app.name)));
+const peerProxyNames = (home: string) =>
+  new Set(readPeerNames(home).flatMap((peer) => (peer.proxies ?? []).map((proxy) => proxy.name)));
+
+// Marks a name in names.json as used by a proxy. An app cannot take the name
+// later, because the service's cookies and service workers stay in browsers.
+export const proxyOwner = "proxy";
+
+export function readProxies(home: string, { shared = false } = {}): FleetProxy[] {
+  const file = path.join(home, "proxies.json");
+  return shared ? readShared<FleetProxy[]>(file, []) : read<FleetProxy[]>(file, []);
+}
+
+/** Accepts a port, host:port, or an http(s) origin. */
+export function proxyTarget(destination: string): string {
+  const text = /^\d+$/.test(destination) ? `localhost:${destination}` : destination;
+  const url = URL.parse(/^[a-z][a-z\d+.-]*:\/\//i.test(text) ? text : `http://${text}`);
+  if (
+    !url ||
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.port === "0"
+  ) {
+    throw new Error("Use a port, HOST:PORT, or an http:// or https:// address.");
+  }
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("Leave out the path. Fleet serves the whole service at its own name.");
+  }
+  if (/\.fleet\.?$/.test(url.hostname)) {
+    throw new Error("A proxy cannot point at a .fleet name. Use the service's own address.");
+  }
+  return url.origin;
+}
+
+export function registerProxy(
+  home: string,
+  name: string,
+  destination: string,
+): FleetProxy & { previous?: string } {
+  validateName(name);
+  const target = proxyTarget(destination);
+  return withStateLock(home, () => {
+    if (readAliases(home).some((alias) => alias.name === name)) {
+      throw new Error(`${name} is a Fleet alias. Run fleet unregister ${name} first.`);
+    }
+    const namesFile = path.join(home, "names.json");
+    const names = read<Record<string, string>>(namesFile, {});
+    if ((names[name] && names[name] !== proxyOwner) || peerAppNames(home).has(name)) {
+      throw new Error(`${name} belongs to a Fleet app. Choose another name.`);
+    }
+    if (peerProxyNames(home).has(name)) {
+      throw new Error(`${name} is a service on another Fleet computer. Choose another name.`);
+    }
+    const proxies = readProxies(home);
+    const previous = proxies.find((proxy) => proxy.name === name)?.target;
+    names[name] = proxyOwner;
+    write(namesFile, names);
+    write(path.join(home, "proxies.json"), [
+      ...proxies.filter((proxy) => proxy.name !== name),
+      { name, target },
+    ]);
+    return { name, target, previous };
+  });
+}
+
+/** Undoes a registration that the gateway refused. */
+export function revertProxy(home: string, name: string, previous?: string): void {
+  withStateLock(home, () => {
+    const others = readProxies(home).filter((proxy) => proxy.name !== name);
+    write(
+      path.join(home, "proxies.json"),
+      previous ? [...others, { name, target: previous }] : others,
+    );
+    if (previous) return;
+    const namesFile = path.join(home, "names.json");
+    const names = read<Record<string, string>>(namesFile, {});
+    delete names[name];
+    write(namesFile, names);
+  });
+}
+
+export function unregister(home: string, name: string): "app" | "alias" | "proxy" {
   return withStateLock(home, () => {
     const file = path.join(home, "apps.json");
     const apps = read<RegisteredApp[]>(file, []);
@@ -217,9 +315,22 @@ export function unregister(home: string, name: string): "app" | "alias" {
       );
       return "app";
     }
+    const proxies = readProxies(home);
+    if (proxies.some((proxy) => proxy.name === name)) {
+      write(
+        path.join(home, "proxies.json"),
+        proxies.filter((proxy) => proxy.name !== name),
+      );
+      return "proxy";
+    }
     const aliases = readAliases(home);
     const remaining = aliases.filter((alias) => alias.name !== name);
-    if (remaining.length === aliases.length) throw new Error("Unknown app or alias.");
+    if (remaining.length === aliases.length) {
+      if (peerProxyNames(home).has(name)) {
+        throw new Error(`Run fleet unregister ${name} on the computer that hosts the service.`);
+      }
+      throw new Error("Unknown app, service, or alias.");
+    }
     write(path.join(home, "aliases.json"), remaining);
     return "alias";
   });
@@ -268,10 +379,15 @@ function registerUnlocked(home: string, directory: string): AppManifest {
   if (readAliases(home).some((alias) => alias.name === app.name)) {
     throw new Error(`${app.name} is a Fleet alias. Choose another app name.`);
   }
+  if (
+    readProxies(home).some((proxy) => proxy.name === app.name) ||
+    peerProxyNames(home).has(app.name)
+  ) {
+    throw new Error(`${app.name} is a proxied service. Choose another app name.`);
+  }
   const file = path.join(home, "apps.json");
   const apps = read<RegisteredApp[]>(file, []);
-  const peers = read<Array<{ apps: Array<{ name: string }> }>>(path.join(home, "peers.json"), []);
-  if (peers.some((peer) => peer.apps.some((a) => a.name === app.name))) {
+  if (peerAppNames(home).has(app.name)) {
     throw new Error(`${app.name} is registered on another Fleet computer.`);
   }
   const namesFile = path.join(home, "names.json");

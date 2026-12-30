@@ -73,9 +73,27 @@ fleet unregister notes
 - `fleet register DIR` registers an existing Fleet app checkout.
 - `fleet unregister NAME` removes the app's route while preserving its source files and database. The name remains bound to its original app ID so a browser origin isn't silently reused by a different app.
 
-## Redirecting to an existing service
+## Serving an existing service
 
-Run this on the Fleet gateway:
+Run this on the computer that runs the service, whether or not it is your gateway:
+
+```sh
+fleet proxy media 8096
+```
+
+Open `https://media.fleet`. Fleet Gate handles sign-in, and Fleet passes the service through, including video seeking, live updates, uploads, and WebSockets. The service can keep listening on `localhost` only.
+
+- The target is a port on this computer, `HOST:PORT`, or an `http://` or `https://` address without a path. Run the command again to change it.
+- Fleet does not start, stop, or update the service. `fleet list` and Gate show whether it is running, and `fleet doctor media` checks it.
+- The service sees every signed-in browser as a client on its own computer. If it gives local clients extra access or skips its login for them, all your signed-in devices get the same.
+- Other devices that cannot sign in to Gate, such as TVs, still need the service's own address.
+- `fleet unregister media` removes the route. An app cannot use the name later, because browsers keep the service's cookies and stored data.
+
+On a computer other than the gateway, both need a Fleet version with `fleet proxy`.
+
+## Redirecting to a URL
+
+An alias sends the browser to another address instead of serving it. Run this on the Fleet gateway:
 
 ```sh
 fleet alias media "https://service.example.test:7337/dashboard"
@@ -105,8 +123,8 @@ fleet rollback NAME
 fleet logs NAME
 ```
 
-- `fleet open [NAME]` signs your local browser in through Fleet Gate and opens the app or alias. Run it on the gateway. With no name, it opens `https://gate.fleet`.
-- `fleet list --json` returns all registered apps and their build/worker status.
+- `fleet open [NAME]` signs your local browser in through Fleet Gate and opens the app, service, or alias. Run it on the gateway. With no name, it opens `https://gate.fleet`.
+- `fleet list --json` returns all registered apps and their build/worker status, and proxied services with `"proxy": true`.
 - `fleet rollback NAME` switches to the previous successful build on the checkout computer. Add `--json` for the previous and active revision IDs. Fleet verifies the retained files, loads the server module and checks job handlers before switching. It needs two successful builds with verification records. If the app is busy, try again when its operations finish.
 - `fleet inspect NAME` shows build revision, exported queries/mutations/jobs, and scheduled job state.
 - `fleet logs NAME` prints the last 100 lines of build output, server `ctx.log` messages, and browser client errors.

@@ -15,6 +15,8 @@ export interface GateAppView {
   building?: boolean;
   error?: string | null;
   alias?: boolean;
+  /** Set for a proxied service: whether it takes connections. */
+  up?: boolean;
   peer?: string;
   online?: boolean;
 }
@@ -301,6 +303,10 @@ function renderAppRow(app: GateAppView): string {
     glyph = "◇";
     label = "Offline";
     tone = " tone-warn";
+  } else if (app.up === false) {
+    glyph = "◇";
+    label = "Not running";
+    tone = " tone-warn";
   } else if (app.building) {
     glyph = "◐";
     label = "Building";
@@ -415,6 +421,16 @@ export const offlinePage = (name: string, gateUrl = "", options: PageOptions = {
   page(
     name,
     `<h1>This computer <span>is offline.</span></h1><p>Turn on the computer with ${escape(name)} and connect it to Tailscale. Your app and data stay there.</p><div class="actions" style="margin-top:24px"><a class="button" href="/">Try again</a>${gateUrl ? `<a class="text-link" href="${escape(gateUrl)}">All apps</a>` : ""}</div>`,
+    {
+      brandHref: gateUrl || undefined,
+      ...options,
+    },
+  );
+
+export const serviceDownPage = (name: string, gateUrl = "", options: PageOptions = {}): string =>
+  page(
+    name,
+    `<h1>${escape(name)} <span>isn't running.</span></h1><p>Fleet couldn't connect to it. Start it on its computer, then try again.</p><div class="actions" style="margin-top:24px"><a class="button" href="">Try again</a>${gateUrl ? `<a class="text-link" href="${escape(gateUrl)}">All apps</a>` : ""}</div>`,
     {
       brandHref: gateUrl || undefined,
       ...options,

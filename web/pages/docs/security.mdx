@@ -29,7 +29,8 @@ Certificate trust proves you're talking to your own gateway; **Fleet Gate** auth
 
 - Sign-in uses short-lived device codes (`fleet gate`) or owner-only local tickets (`fleet open`).
 - Sessions use `__Host-fleet` cookies (`Secure`, `HttpOnly`, `SameSite=Lax`, host-scoped per app) so an app never sees your Gate cookie or another app's cookie.
-- State-changing `POST` requests check the `Origin` header to block cross-site request forgery.
+- Services added with `fleet proxy` sit behind the same sign-in. Fleet removes its own cookies before passing a request on, and signing a browser out also ends its open streams and WebSockets.
+- State-changing requests check the `Origin` header to block cross-site request forgery.
 - `fleet gate reset` revokes every browser session immediately:
 
 ```sh
